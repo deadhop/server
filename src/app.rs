@@ -2222,31 +2222,38 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data = tmp.path().join("data").to_string_lossy().into_owned();
         let public = tmp.path().to_string_lossy().into_owned();
-        let env = |electrum: Option<&str>| {
+        let env = |given: &[(&str, &str)]| {
             let (data, public) = (data.clone(), public.clone());
-            let electrum = electrum.map(str::to_string);
+            let given: Vec<(String, String)> = given.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             move |k: &str| match k {
                 "DEADHOP_DATA_DIR" => Some(data.clone()),
                 "DEADHOP_PUBLIC_DIR" => Some(public.clone()),
-                "DEADHOP_ELECTRUM" => electrum.clone(),
-                _ => None,
+                _ => given.iter().find(|(name, _)| name == k).map(|(_, v)| v.clone()),
             }
         };
         // Nothing set: it waits (until shut down) instead of failing, and
         // tells the dashboard.
-        assert!(command(&[], env(None), std::future::ready(())).await == ExitCode::SUCCESS);
+        assert!(command(&[], env(&[]), std::future::ready(())).await == ExitCode::SUCCESS);
         let file = tmp.path().join(crate::setup::SETUP_FILE);
         assert!(file.exists());
-        // Only some settings: the configuration fails as before, and the
-        // dashboard is no longer told to offer the setup.
-        assert!(command(&[], env(Some("127.0.0.1:1")), std::future::ready(())).await == ExitCode::FAILURE);
+        fs::remove_file(&file).unwrap();
+        // Only the Electrum server, as a node platform sets it: it still
+        // waits for someone who may use it.
+        let electrum = [("DEADHOP_ELECTRUM", "127.0.0.1:1")];
+        assert!(command(&[], env(&electrum), std::future::ready(())).await == ExitCode::SUCCESS);
+        assert!(file.exists());
+        // Someone who may use it, but no Electrum server: the configuration
+        // fails as before, and the dashboard is no longer told to offer the
+        // setup.
+        let admins = [("DEADHOP_ADMINS", "npub1x")];
+        assert!(command(&[], env(&admins), std::future::ready(())).await == ExitCode::FAILURE);
         assert!(!file.exists());
         // A service that was set up once (it has a database) and lost its
         // settings fails too.
         fs::create_dir_all(&data).unwrap();
         fs::write(Path::new(&data).join(DB_FILE), "").unwrap();
         assert!(has_database(Path::new(&data)));
-        assert!(command(&[], env(None), std::future::ready(())).await == ExitCode::FAILURE);
+        assert!(command(&[], env(&[]), std::future::ready(())).await == ExitCode::FAILURE);
         assert!(!file.exists());
         fs::remove_file(Path::new(&data).join(DB_FILE)).unwrap();
         fs::write(Path::new(&data).join("cvmpay.sqlite"), "").unwrap();

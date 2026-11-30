@@ -1,0 +1,145 @@
+# Release: push a tag vX.Y.Z (or vX.Y.Z-rc.N for a pre-release) whose version
+# matches Cargo.toml. This builds the image on native amd64 and arm64 runners,
+# publishes one multi-arch image to ghcr.io/deadhop/server tagged X.Y.Z (and
+# X.Y, unless it is a pre-release), and creates the GitHub Release. The
+# release body ends with the image pinned by digest; the Umbrel and StartOS
+# packages read that line to follow the release.
+#
+# Run it by hand (Actions → release → Run workflow) for a dry run: it builds
+# both images and pushes nothing, as it does on a pull request that changes the image.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  # A pull request that changes the image builds it for both platforms and
+  # pushes nothing.
+  pull_request:
+    paths: ['Dockerfile', 'entrypoint.sh', '.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/deadhop/server
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        name: The tag matches Cargo.toml
+        run: |
+          crate="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "version=$crate-dryrun" >> "$GITHUB_OUTPUT"; echo "prerelease=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          [ "${version%%-*}" = "$crate" ] || { echo "Cargo.toml is $crate, the tag is $GITHUB_REF_NAME" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$version" in *-*) echo "prerelease=true" ;; *) echo "prerelease=false" ;; esac >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          # Exactly one manifest per platform in the index: Umbrel's checks
+          # and StartOS's packer read it.
+          provenance: false
+          sbom: false
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+          outputs: ${{ github.event_name == 'push' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+      - if: github.event_name == 'push'
+        run: |
+          mkdir -p digests
+          d='${{ steps.build.outputs.digest }}'
+          touch "digests/${d#sha256:}"
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ strategy.job-index }}
+          path: digests/*
+          retention-days: 1
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: One image for both platforms
+        run: |
+          tags=(-t "$IMAGE:$VERSION")
+          [ "$PRERELEASE" = true ] || tags+=(-t "$IMAGE:${VERSION%.*}")
+          sources=()
+          for d in digests/*; do sources+=("$IMAGE@sha256:$(basename "$d")"); done
+          [ "${#sources[@]}" -eq 2 ] || { echo "expected 2 platform digests, got ${#sources[@]}" >&2; exit 1; }
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+      - name: Check it and pin it
+        id: pin
+        run: |
+          raw="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --raw)"
+          platforms="$(jq -r '[.manifests[].platform | "\(.os)/\(.architecture)"] | sort | join(",")' <<<"$raw")"
+          [ "$platforms" = "linux/amd64,linux/arm64" ] || { echo "platforms: $platforms" >&2; exit 1; }
+          digest="sha256:$(printf '%s' "$raw" | sha256sum | cut -d' ' -f1)"
+          echo "ref=$IMAGE:$VERSION@$digest" >> "$GITHUB_OUTPUT"
+      - name: GitHub Release
+        run: |
+          flags=(--generate-notes --verify-tag -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME")
+          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" --notes "image: ${{ steps.pin.outputs.ref }}"
