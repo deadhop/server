@@ -65,6 +65,12 @@ fn exits_with_an_error_when_partly_configured() {
     let out = clean_command()
         .env("DEADHOP_DATA_DIR", dir.path())
         .env("DEADHOP_ELECTRUM", "127.0.0.1:1")
+        // An operator: with only the Electrum server (as a node platform sets
+        // it) the service would wait in setup mode instead.
+        .env(
+            "DEADHOP_ADMINS",
+            "0000000000000000000000000000000000000000000000000000000000000001",
+        )
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
