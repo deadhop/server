@@ -1,17 +1,18 @@
 //! Setup mode: what the service does before it has ever been set up.
 //!
-//! A service that is given none of the settings that say what it watches and
-//! who may use it (`DEADHOP_ELECTRUM`, `DEADHOP_ADMINS`,
-//! `DEADHOP_PUBLIC_INVOICING`) and whose data directory holds no database has
-//! never run. Rather than exit, and be restarted in a loop by its supervisor,
+//! A service that is told nobody may use it yet (neither `DEADHOP_ADMINS` nor
+//! `DEADHOP_PUBLIC_INVOICING` is set) and whose data directory holds no
+//! database has never run. That holds even when `DEADHOP_ELECTRUM` is set:
+//! node platforms such as Umbrel and StartOS fill it in for the operator
+//! before anyone has answered a question. Rather than exit, and be restarted in a loop by its supervisor,
 //! it stays up idle: it connects to nothing, names what is missing in its log,
 //! and writes the same list (names only, never a value) to
 //! `DEADHOP_PUBLIC_DIR/setup.json`, where the dashboard finds it and offers to
 //! walk the operator through the settings.
 //!
 //! Anything else still stops the service as before: a value that is present
-//! but wrong, only some of those settings, or a service that has a database
-//! (it was set up once) and lost its settings.
+//! but wrong, a user setting without `DEADHOP_ELECTRUM`, or a service that has
+//! a database (it was set up once) and lost its settings.
 
 use std::fs;
 use std::future::Future;
@@ -29,8 +30,9 @@ pub const SETUP_FILE: &str = "setup.json";
 /// How often the log repeats what is missing while the service waits.
 pub const REMIND_EVERY: Duration = Duration::from_secs(600);
 
-/// The settings whose absence (all of them) means "never set up".
-const UNSET_WHEN_NEW: [&str; 3] = ["DEADHOP_ELECTRUM", "DEADHOP_ADMINS", "DEADHOP_PUBLIC_INVOICING"];
+/// The settings that say who may use the service: with neither of them (and no
+/// database) it was never set up.
+const UNSET_WHEN_NEW: [&str; 2] = ["DEADHOP_ADMINS", "DEADHOP_PUBLIC_INVOICING"];
 
 /// Whether a setting was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -93,7 +95,7 @@ pub fn status(get: &dyn Fn(&str) -> Option<String>, has_database: bool) -> Optio
     let settings = vec![
         Setting {
             name: "DEADHOP_ELECTRUM",
-            state: State::Missing,
+            state: given(get("DEADHOP_ELECTRUM").is_some(), State::Missing),
             about: "where to watch the chain",
         },
         Setting {
@@ -220,6 +222,23 @@ mod tests {
             assert_eq!(status(&lookup(&[(k, "false")]), false), None, "{k}");
         }
         assert_eq!(status(&lookup(&[]), true), None);
+    }
+
+    #[test]
+    fn electrum_given_by_the_platform_still_waits_for_its_users() {
+        // Umbrel and StartOS set the Electrum server before the operator has
+        // said who may use the service.
+        let s = status(&lookup(&[("DEADHOP_ELECTRUM", "10.21.21.10:50001")]), false).unwrap();
+        assert_eq!(state(&s, "DEADHOP_ELECTRUM"), State::Found);
+        assert_eq!(state(&s, "DEADHOP_ADMINS"), State::Missing);
+        // Once someone may use it, it loads its configuration as usual.
+        let with_admin = lookup(&[("DEADHOP_ELECTRUM", "10.21.21.10:50001"), ("DEADHOP_ADMINS", "npub1x")]);
+        assert_eq!(status(&with_admin, false), None);
+        // And a service that ran once never goes back to setup mode.
+        assert_eq!(
+            status(&lookup(&[("DEADHOP_ELECTRUM", "10.21.21.10:50001")]), true),
+            None
+        );
     }
 
     #[test]
