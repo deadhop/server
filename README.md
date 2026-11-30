@@ -100,13 +100,14 @@ docker compose up -d --build
 | --- | --- |
 | [Choose a setup](https://deadhop.run/docs/install.html) | How it runs, where payments land, who creates invoices |
 | [Your first real payment](https://deadhop.run/docs/first-payment.html) | Compose next to your node, a generated wallet, an invoice paid and seen in Sparrow |
-| [Docker Compose](https://deadhop.run/docs/deploy-compose.html) / [systemd](https://deadhop.run/docs/deploy-systemd.html) | The two ways to run it |
+| [Docker Compose](https://deadhop.run/docs/deploy-compose.html) / [systemd](https://deadhop.run/docs/deploy-systemd.html) | Run it on any Linux machine next to your node |
+| [Umbrel](https://deadhop.run/docs/deploy-umbrel.html) / [StartOS](https://deadhop.run/docs/deploy-startos.html) | Run it as an app on your node, with your own wallet's key ([which platform offers what](https://deadhop.run/docs/install.html#platform-support)) |
 | [Connect your Electrum server](https://deadhop.run/docs/electrum.html) | Fulcrum or electrs, TLS pinning with `deadhop fingerprint` |
 | [Hide the service](https://deadhop.run/docs/hide.html) | Proxies, Tor, the offline policy, `DEADHOP_PROXY_LOCKED` |
 | [Production checklist](https://deadhop.run/docs/deployment.html) | Everything to check before the first real payment |
 | [Configuration](https://deadhop.run/docs/configuration.html) / [Commands](https://deadhop.run/docs/cli.html) / [API](https://deadhop.run/docs/api.html) | Every setting, command and tool |
 
-To build only this repository: `docker build -t deadhop .`, or `cargo build --release --locked`.
+To build only this repository: `docker build -t deadhop .`, or `cargo build --release --locked`. Released images: `ghcr.io/deadhop/server:X.Y.Z` (amd64 and arm64), made by `release.yml` on each `vX.Y.Z` tag.
 
 ## Performance
 
@@ -145,6 +146,8 @@ flowchart LR
 | **deadhop/server** (this one) | The payment service, and the shared crates the other Rust tools build on |
 | [deadhop/js](https://github.com/deadhop/js) | `@deadhop/client`, `@deadhop/react`, `@deadhop/solid`, `@deadhop/svelte`, the dashboard and the console |
 | [deadhop/stack](https://github.com/deadhop/stack) | The Docker Compose file, and the regtest stack for development |
+| [deadhop/umbrel](https://github.com/deadhop/umbrel) | deadhop's community app store for umbrelOS |
+| [deadhop/deadhop-payments-startos](https://github.com/deadhop/deadhop-payments-startos) | The StartOS package |
 | [deadhop/lnaddr](https://github.com/deadhop/lnaddr) | A Lightning address (LUD-16) for a node with no public address |
 | [deadhop/relay](https://github.com/deadhop/relay) | A Nostr relay that carries one deadhop service's traffic and nothing else |
 | [deadhop/wallet](https://github.com/deadhop/wallet) | The optional sweeper: send, PayJoin or CoinJoin to your cold wallet |
