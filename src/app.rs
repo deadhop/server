@@ -2042,13 +2042,12 @@ mod tests {
         assert_eq!(app.svc.connection_for("invoices"), crate::proxypool::Connection::Off);
         assert_ne!(app.svc.connection_for("admin"), crate::proxypool::Connection::Off);
         // (The supervisor closes the connection after a short grace.)
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while app.svc.relay_probe.lock().unwrap().contains_key("invoices") {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("the cut-off key's connections are closed");
+        eventually(
+            "the cut-off key's connections are closed",
+            Duration::from_secs(10),
+            || !app.svc.relay_probe.lock().unwrap().contains_key("invoices"),
+        )
+        .await;
         assert!(app.svc.relay_probe.lock().unwrap().contains_key("admin"));
         let stuck = tokio::time::timeout(Duration::from_secs(3), call(&public, "get_info", json!({}))).await;
         // Nobody answers on a key that is cut off.
