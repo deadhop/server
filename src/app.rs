@@ -160,7 +160,12 @@ const RELAY_WATCH_EVERY: Duration = Duration::from_millis(250);
 #[cfg(not(test))]
 const RELAY_DEAD_AFTER: Duration = Duration::from_secs(600);
 #[cfg(test)]
-const RELAY_DEAD_AFTER: Duration = Duration::from_secs(2);
+const RELAY_DEAD_AFTER: Duration = Duration::from_secs(6);
+// The restart's own check of new relays must finish before the watchdog gives
+// up on them, as in production (30 s against 10 min). With the test values
+// the other way round, a loaded test run let the watchdog revert first
+// (deadhop/server#10).
+const _: () = assert!(RELAY_CHECK.as_secs() + 2 < RELAY_DEAD_AFTER.as_secs());
 /// Audit-log reasons for going back to the environment's relays.
 const DEAD_RELAYS: &str = "no relay was connected for 10 minutes; back to the relays from the environment";
 const DEAD_AT_START: &str = "no saved relay connected at startup; using the relays from the environment";
