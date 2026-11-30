@@ -160,7 +160,12 @@ const RELAY_WATCH_EVERY: Duration = Duration::from_millis(250);
 #[cfg(not(test))]
 const RELAY_DEAD_AFTER: Duration = Duration::from_secs(600);
 #[cfg(test)]
-const RELAY_DEAD_AFTER: Duration = Duration::from_secs(2);
+const RELAY_DEAD_AFTER: Duration = Duration::from_secs(6);
+// The restart's own check of new relays must finish before the watchdog gives
+// up on them, as in production (30 s against 10 min). With the test values
+// the other way round, a loaded test run let the watchdog revert first
+// (deadhop/server#10).
+const _: () = assert!(RELAY_CHECK.as_secs() + 2 < RELAY_DEAD_AFTER.as_secs());
 /// Audit-log reasons for going back to the environment's relays.
 const DEAD_RELAYS: &str = "no relay was connected for 10 minutes; back to the relays from the environment";
 const DEAD_AT_START: &str = "no saved relay connected at startup; using the relays from the environment";
@@ -515,7 +520,11 @@ async fn supervise(
     svc: Arc<Service>,
     mut ids: Vec<Identity>,
     cfg: Config,
-    mut links: Vec<Link>,
+    // The links, and the relay setup they were made with: what to go back to.
+    // The setup is read where the links are made, not when this task first
+    // runs: a change saved in between would otherwise count as live and skip
+    // the restart's check (deadhop/server#10).
+    (mut links, mut live): (Vec<Link>, RelaySetup),
     stop: CancellationToken,
     failed: CancellationToken,
     current: Arc<std::sync::Mutex<CancellationToken>>,
@@ -523,8 +532,6 @@ async fn supervise(
     let mut watch = tokio::time::interval(RELAY_WATCH_EVERY);
     watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_connected = tokio::time::Instant::now();
-    // The relay setup the links were made with: what to go back to.
-    let mut live = relay_setup(&svc);
     loop {
         // Every turn follows a possible change of relays: tell the dashboard.
         publish_relays(cfg.public_dir.as_deref(), &svc);
@@ -744,11 +751,12 @@ impl App {
             links.first().map_or_else(CancellationToken::new, |l| l.cancel.clone()),
         ));
         let paused = svc.is_paused();
+        let live = relay_setup(&svc);
         let supervisor = tokio::spawn(supervise(
             svc.clone(),
             ids,
             cfg.clone(),
-            links,
+            (links, live),
             stop.clone(),
             failed.clone(),
             current.clone(),
@@ -1083,7 +1091,11 @@ mod tests {
 
     async fn call(c: &Client, tool: &'static str, args: Value) -> std::result::Result<Value, (i32, String)> {
         let params = CallToolRequestParams::new(tool).with_arguments(args.as_object().unwrap().clone());
-        match c.call_tool(params).await {
+        // A request sent while the service is between relay links is never answered: fail
+        // the test with the tool's name instead of hanging the run (deadhop/server#10).
+        let reply = tokio::time::timeout(Duration::from_secs(60), c.call_tool(params)).await;
+        assert!(reply.is_ok(), "no reply to {tool} within 60 s");
+        match reply.unwrap() {
             Ok(CallToolResult {
                 structured_content: Some(v),
                 is_error: Some(false),
@@ -1288,7 +1300,11 @@ mod tests {
         assert_eq!(added["keys"][1]["id"], "shop");
         // The supervisor connects it; the other keys stay up.
         let pubkey_file = data.join("keys/shop.pubkey");
-        eventually("the shop key", Duration::from_secs(10), || pubkey_file.exists()).await;
+        // (The file exists a moment before its content is written.)
+        eventually("the shop key", Duration::from_secs(10), || {
+            fs::read_to_string(&pubkey_file).is_ok_and(|t| !t.is_empty())
+        })
+        .await;
         let shop = fs::read_to_string(&pubkey_file).unwrap();
         let h = health_until(&admin, |h| h["keys"].as_array().unwrap().len() == 3).await;
         assert_eq!(h["keys"][1]["pubkey"], shop);
@@ -2026,13 +2042,12 @@ mod tests {
         assert_eq!(app.svc.connection_for("invoices"), crate::proxypool::Connection::Off);
         assert_ne!(app.svc.connection_for("admin"), crate::proxypool::Connection::Off);
         // (The supervisor closes the connection after a short grace.)
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while app.svc.relay_probe.lock().unwrap().contains_key("invoices") {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("the cut-off key's connections are closed");
+        eventually(
+            "the cut-off key's connections are closed",
+            Duration::from_secs(10),
+            || !app.svc.relay_probe.lock().unwrap().contains_key("invoices"),
+        )
+        .await;
         assert!(app.svc.relay_probe.lock().unwrap().contains_key("admin"));
         let stuck = tokio::time::timeout(Duration::from_secs(3), call(&public, "get_info", json!({}))).await;
         // Nobody answers on a key that is cut off.
@@ -2501,6 +2516,34 @@ mod tests {
         // Reachable again over the environment's relay.
         let admin = connect(&s, &app.admin_pubkey, s.admin.clone()).await;
         assert_eq!(call(&admin, "get_info", json!({})).await.unwrap()["is_admin"], true);
+        app.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_change_saved_before_the_supervisor_runs_is_still_checked() {
+        // On this single-threaded runtime the supervisor first runs at the
+        // test's next await, after the change below: the restart must still
+        // see it as new and check it (deadhop/server#10).
+        let s = stack().await;
+        let app = App::start(load(&s.env).unwrap()).await.unwrap();
+        let mut moved = app.svc.settings().clone();
+        moved.relays = vec!["ws://127.0.0.1:9".into()];
+        app.svc.apply_settings(moved);
+        app.svc.schedule_restart();
+        let env_relays = vec![s.relay_url.clone()];
+        eventually("the revert", Duration::from_secs(20), || {
+            app.svc.settings().relays == env_relays
+        })
+        .await;
+        let first = app
+            .svc
+            .db
+            .audit_recent(10)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find(|e| e.action == "revert_connection");
+        assert_eq!(first.unwrap().detail, "no relay connected with the new relays");
         app.stop().await;
     }
 
