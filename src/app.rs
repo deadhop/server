@@ -520,7 +520,11 @@ async fn supervise(
     svc: Arc<Service>,
     mut ids: Vec<Identity>,
     cfg: Config,
-    mut links: Vec<Link>,
+    // The links, and the relay setup they were made with: what to go back to.
+    // The setup is read where the links are made, not when this task first
+    // runs: a change saved in between would otherwise count as live and skip
+    // the restart's check (deadhop/server#10).
+    (mut links, mut live): (Vec<Link>, RelaySetup),
     stop: CancellationToken,
     failed: CancellationToken,
     current: Arc<std::sync::Mutex<CancellationToken>>,
@@ -528,8 +532,6 @@ async fn supervise(
     let mut watch = tokio::time::interval(RELAY_WATCH_EVERY);
     watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_connected = tokio::time::Instant::now();
-    // The relay setup the links were made with: what to go back to.
-    let mut live = relay_setup(&svc);
     loop {
         // Every turn follows a possible change of relays: tell the dashboard.
         publish_relays(cfg.public_dir.as_deref(), &svc);
@@ -749,11 +751,12 @@ impl App {
             links.first().map_or_else(CancellationToken::new, |l| l.cancel.clone()),
         ));
         let paused = svc.is_paused();
+        let live = relay_setup(&svc);
         let supervisor = tokio::spawn(supervise(
             svc.clone(),
             ids,
             cfg.clone(),
-            links,
+            (links, live),
             stop.clone(),
             failed.clone(),
             current.clone(),
@@ -1297,7 +1300,11 @@ mod tests {
         assert_eq!(added["keys"][1]["id"], "shop");
         // The supervisor connects it; the other keys stay up.
         let pubkey_file = data.join("keys/shop.pubkey");
-        eventually("the shop key", Duration::from_secs(10), || pubkey_file.exists()).await;
+        // (The file exists a moment before its content is written.)
+        eventually("the shop key", Duration::from_secs(10), || {
+            fs::read_to_string(&pubkey_file).is_ok_and(|t| !t.is_empty())
+        })
+        .await;
         let shop = fs::read_to_string(&pubkey_file).unwrap();
         let h = health_until(&admin, |h| h["keys"].as_array().unwrap().len() == 3).await;
         assert_eq!(h["keys"][1]["pubkey"], shop);
@@ -2510,6 +2517,34 @@ mod tests {
         // Reachable again over the environment's relay.
         let admin = connect(&s, &app.admin_pubkey, s.admin.clone()).await;
         assert_eq!(call(&admin, "get_info", json!({})).await.unwrap()["is_admin"], true);
+        app.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_change_saved_before_the_supervisor_runs_is_still_checked() {
+        // On this single-threaded runtime the supervisor first runs at the
+        // test's next await, after the change below: the restart must still
+        // see it as new and check it (deadhop/server#10).
+        let s = stack().await;
+        let app = App::start(load(&s.env).unwrap()).await.unwrap();
+        let mut moved = app.svc.settings().clone();
+        moved.relays = vec!["ws://127.0.0.1:9".into()];
+        app.svc.apply_settings(moved);
+        app.svc.schedule_restart();
+        let env_relays = vec![s.relay_url.clone()];
+        eventually("the revert", Duration::from_secs(20), || {
+            app.svc.settings().relays == env_relays
+        })
+        .await;
+        let first = app
+            .svc
+            .db
+            .audit_recent(10)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find(|e| e.action == "revert_connection");
+        assert_eq!(first.unwrap().detail, "no relay connected with the new relays");
         app.stop().await;
     }
 
