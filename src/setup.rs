@@ -1,7 +1,7 @@
 //! Setup mode: what the service does before it has ever been set up.
 //!
-//! A service that is told nobody may use it yet (neither `DEADHOP_ADMINS` nor
-//! `DEADHOP_PUBLIC_INVOICING` is set) and whose data directory holds no
+//! A service that is told nobody may use it yet (no `DEADHOP_ADMINS`, and
+//! `DEADHOP_PUBLIC_INVOICING` unset or switched off) and whose data directory holds no
 //! database has never run. That holds even when `DEADHOP_ELECTRUM` is set:
 //! node platforms such as Umbrel and StartOS fill it in for the operator
 //! before anyone has answered a question. Rather than exit, and be restarted in a loop by its supervisor,
@@ -73,7 +73,12 @@ pub struct Status {
 /// `has_database` says whether the data directory holds a database.
 pub fn status(get: &dyn Fn(&str) -> Option<String>, has_database: bool) -> Option<Status> {
     let get = |k: &str| get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    if has_database || UNSET_WHEN_NEW.iter().any(|k| get(k).is_some()) {
+    // Public invoicing switched off says nobody may use it, as leaving it out
+    // does: a platform's form may only offer a choice that always has a value.
+    let says_someone = |k: &str| {
+        get(k).is_some_and(|v| !(k == "DEADHOP_PUBLIC_INVOICING" && matches!(v.as_str(), "0" | "false" | "no")))
+    };
+    if has_database || UNSET_WHEN_NEW.iter().any(|k| says_someone(k)) {
         return None;
     }
     let network = match get("DEADHOP_NETWORK") {
@@ -219,9 +224,23 @@ mod tests {
     #[test]
     fn any_of_the_settings_or_a_database_means_set_up() {
         for k in UNSET_WHEN_NEW {
-            assert_eq!(status(&lookup(&[(k, "false")]), false), None, "{k}");
+            assert_eq!(status(&lookup(&[(k, "true")]), false), None, "{k}");
         }
+        // A value the configuration will reject is left to it, not hidden.
+        assert_eq!(status(&lookup(&[("DEADHOP_PUBLIC_INVOICING", "banana")]), false), None);
         assert_eq!(status(&lookup(&[]), true), None);
+    }
+
+    #[test]
+    fn public_invoicing_switched_off_still_waits_for_its_users() {
+        for off in ["0", "false", "no"] {
+            assert!(
+                status(&lookup(&[("DEADHOP_PUBLIC_INVOICING", off)]), false).is_some(),
+                "{off}"
+            );
+        }
+        let with_admin = lookup(&[("DEADHOP_PUBLIC_INVOICING", "false"), ("DEADHOP_ADMINS", "npub1x")]);
+        assert_eq!(status(&with_admin, false), None);
     }
 
     #[test]
