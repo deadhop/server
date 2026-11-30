@@ -1088,7 +1088,11 @@ mod tests {
 
     async fn call(c: &Client, tool: &'static str, args: Value) -> std::result::Result<Value, (i32, String)> {
         let params = CallToolRequestParams::new(tool).with_arguments(args.as_object().unwrap().clone());
-        match c.call_tool(params).await {
+        // A request sent while the service is between relay links is never answered: fail
+        // the test with the tool's name instead of hanging the run (deadhop/server#10).
+        let reply = tokio::time::timeout(Duration::from_secs(60), c.call_tool(params)).await;
+        assert!(reply.is_ok(), "no reply to {tool} within 60 s");
+        match reply.unwrap() {
             Ok(CallToolResult {
                 structured_content: Some(v),
                 is_error: Some(false),
