@@ -39,8 +39,10 @@ mitigated and documented below.
 | Dependency advisories (`cargo audit`, `npm audit`) | One applicable advisory found and fixed (SQLite); none open in shipped code. See "Supply chain" |
 
 Not done: an independent review of the remote-management code added on 2026-11-18, fuzzing, a third-party penetration test, a line-by-line audit of dependencies
-(`contextvm-sdk`, `rmcp`, `nostr-sdk`, `rusqlite`, `bitcoin`), or testing on mainnet with
-real funds. Treat this as a careful first review, not a certification.
+(`contextvm-sdk`, `rmcp`, `nostr-sdk`, `rusqlite`, `bitcoin`), or testing on mainnet at
+volume. On mainnet it has so far been run only by its maintainer, with small real payments
+(by 2026-12-01: invoices created and one payment of 16,335 sats received). Treat this as a
+careful first review, not a certification.
 
 ## What is being protected
 
