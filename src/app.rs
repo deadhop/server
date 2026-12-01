@@ -1976,21 +1976,31 @@ mod tests {
         assert_eq!(still(&pinned_before), 2);
         assert_eq!(still(&pooled_before), 0);
         assert!(open(&pooled_log).len() >= 2);
-        // Requests still arrive over the moved relay alone.
-        let transport = NostrClientTransport::new(
-            MiningSigner {
-                keys: Keys::generate(),
-                bits: 8,
-            },
-            NostrClientTransportConfig::default()
-                .with_relay_urls(vec![other_url.clone()])
-                .with_server_pubkey(&app.pubkey)
-                .with_encryption_mode(EncryptionMode::Required)
-                .with_gift_wrap_mode(GiftWrapMode::Ephemeral),
-        )
-        .await
-        .unwrap();
-        let public: Client = ().serve(transport).await.unwrap();
+        // Requests still arrive over the moved relay alone. Its new connection
+        // may not be subscribed yet, and an ephemeral request sent before that
+        // is never answered: try again, a few times.
+        let (mut public, mut tries) = (None, 0);
+        while public.is_none() {
+            tries += 1;
+            let transport = NostrClientTransport::new(
+                MiningSigner {
+                    keys: Keys::generate(),
+                    bits: 8,
+                },
+                NostrClientTransportConfig::default()
+                    .with_relay_urls(vec![other_url.clone()])
+                    .with_server_pubkey(&app.pubkey)
+                    .with_encryption_mode(EncryptionMode::Required)
+                    .with_gift_wrap_mode(GiftWrapMode::Ephemeral),
+            )
+            .await
+            .unwrap();
+            public = tokio::time::timeout(Duration::from_secs(10), ().serve(transport))
+                .await
+                .ok();
+            assert!(public.is_some() || tries < 5, "no answer after {tries} tries");
+        }
+        let public: Client = public.unwrap().unwrap();
         assert_eq!(call(&public, "get_info", json!({})).await.unwrap()["is_admin"], false);
         app.stop().await;
     }
