@@ -229,7 +229,11 @@ impl Link {
         let transport_config = NostrServerTransportConfig::default()
             .with_relay_urls(routes.iter().map(|(r, _)| r.clone()).collect())
             .with_encryption_mode(EncryptionMode::Required)
-            .with_gift_wrap_mode(GiftWrapMode::Optional)
+            // Ephemeral gift wraps (kind 21059) only: relays forward them
+            // without keeping them, so no copy of a request or a reply is left
+            // to decrypt if a key ever leaks. Persistent wraps (kind 1059) are
+            // ignored.
+            .with_gift_wrap_mode(GiftWrapMode::Ephemeral)
             .with_announced_server(announce)
             .with_publish_relay_list(announce)
             // Never publish to relays the operator did not choose.
@@ -1082,7 +1086,8 @@ mod tests {
             NostrClientTransportConfig::default()
                 .with_relay_urls(vec![s.relay_url.clone()])
                 .with_server_pubkey(server)
-                .with_encryption_mode(EncryptionMode::Required),
+                .with_encryption_mode(EncryptionMode::Required)
+                .with_gift_wrap_mode(GiftWrapMode::Ephemeral),
         )
         .await
         .unwrap();
@@ -1980,7 +1985,8 @@ mod tests {
             NostrClientTransportConfig::default()
                 .with_relay_urls(vec![other_url.clone()])
                 .with_server_pubkey(&app.pubkey)
-                .with_encryption_mode(EncryptionMode::Required),
+                .with_encryption_mode(EncryptionMode::Required)
+                .with_gift_wrap_mode(GiftWrapMode::Ephemeral),
         )
         .await
         .unwrap();
@@ -2501,13 +2507,18 @@ mod tests {
         // Let the new list pass its check before the relay goes away.
         tokio::time::sleep(RESTART_GRACE + Duration::from_secs(1)).await;
         assert_eq!(app.svc.settings().relays, vec![second_url]);
+        let restarts = app.svc.restarts.load(std::sync::atomic::Ordering::Relaxed);
         second.shutdown();
 
-        let env_relays = vec![s.relay_url.clone()];
+        // Wait for the fallback to finish, not only to start: the settings
+        // change first, then it is recorded, then the new connections listen.
+        // A request sent before that is an ephemeral gift wrap the relay does
+        // not keep.
         eventually("the fallback", Duration::from_secs(20), || {
-            app.svc.settings().relays == env_relays
+            app.svc.restarts.load(std::sync::atomic::Ordering::Relaxed) > restarts
         })
         .await;
+        assert_eq!(app.svc.settings().relays, vec![s.relay_url.clone()]);
         let last = app.svc.db.audit_recent(1).unwrap().remove(0);
         assert_eq!(
             (last.action.as_str(), last.detail.as_str()),
@@ -2646,7 +2657,8 @@ mod tests {
             NostrClientTransportConfig::default()
                 .with_relay_urls(vec![s.relay_url.clone()])
                 .with_server_pubkey(app.pubkey.clone())
-                .with_encryption_mode(EncryptionMode::Required),
+                .with_encryption_mode(EncryptionMode::Required)
+                .with_gift_wrap_mode(GiftWrapMode::Ephemeral),
         )
         .await
         .unwrap();
@@ -2668,6 +2680,32 @@ mod tests {
         .await
         .expect("the service must still answer after a stray first message");
         assert_eq!(honest["is_admin"], true);
+        app.stop().await;
+    }
+
+    /// A request in a persistent gift wrap (kind 1059), which relays may keep,
+    /// gets no answer; the same request in an ephemeral one does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn answers_only_ephemeral_gift_wraps() {
+        let s = stack().await;
+        let app = App::start(load(&s.env).unwrap()).await.unwrap();
+
+        let transport = NostrClientTransport::new(
+            Keys::generate(),
+            NostrClientTransportConfig::default()
+                .with_relay_urls(vec![s.relay_url.clone()])
+                .with_server_pubkey(app.pubkey.clone())
+                .with_encryption_mode(EncryptionMode::Required)
+                .with_gift_wrap_mode(GiftWrapMode::Persistent),
+        )
+        .await
+        .unwrap();
+        // The MCP handshake is the first request: it never gets an answer.
+        let persistent = tokio::time::timeout(Duration::from_secs(3), ().serve(transport)).await;
+        assert!(persistent.is_err(), "a kind 1059 request must go unanswered");
+
+        let customer = connect(&s, &app.pubkey, Keys::generate()).await;
+        assert_eq!(call(&customer, "get_info", json!({})).await.unwrap()["is_admin"], false);
         app.stop().await;
     }
 
