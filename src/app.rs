@@ -967,7 +967,7 @@ mod tests {
 
     /// Client signer that mines NIP-13 work into every event it signs, the
     /// same way the dashboard does in the browser.
-    #[derive(Debug)]
+    #[derive(Debug, Clone)]
     struct MiningSigner {
         keys: Keys,
         bits: u8,
@@ -1080,26 +1080,49 @@ mod tests {
             .script_pubkey()
     }
 
-    async fn connect<S: nostr_sdk::prelude::IntoNostrSigner>(s: &Stack, server: &str, signer: S) -> Client {
-        let transport = NostrClientTransport::new(
-            signer,
-            NostrClientTransportConfig::default()
-                .with_relay_urls(vec![s.relay_url.clone()])
-                .with_server_pubkey(server)
-                .with_encryption_mode(EncryptionMode::Required)
-                .with_gift_wrap_mode(GiftWrapMode::Ephemeral),
-        )
-        .await
-        .unwrap();
-        ().serve(transport).await.unwrap()
+    /// Relays keep no ephemeral gift wraps: an `initialize` sent before the
+    /// service has subscribed is lost, and it has no timeout of its own. Try
+    /// again, a few times, instead of hanging the run.
+    async fn connect<S: nostr_sdk::prelude::IntoNostrSigner + Clone>(s: &Stack, server: &str, signer: S) -> Client {
+        let (mut client, mut tries) = (None, 0);
+        while client.is_none() {
+            tries += 1;
+            let transport = NostrClientTransport::new(
+                signer.clone(),
+                NostrClientTransportConfig::default()
+                    .with_relay_urls(vec![s.relay_url.clone()])
+                    .with_server_pubkey(server)
+                    .with_encryption_mode(EncryptionMode::Required)
+                    .with_gift_wrap_mode(GiftWrapMode::Ephemeral),
+            )
+            .await
+            .unwrap();
+            client = tokio::time::timeout(Duration::from_secs(10), ().serve(transport))
+                .await
+                .ok();
+            assert!(
+                client.is_some() || tries < 5,
+                "no answer to initialize after {tries} tries"
+            );
+        }
+        client.unwrap().unwrap()
     }
 
     async fn call(c: &Client, tool: &'static str, args: Value) -> std::result::Result<Value, (i32, String)> {
         let params = CallToolRequestParams::new(tool).with_arguments(args.as_object().unwrap().clone());
-        // A request sent while the service is between relay links is never answered: fail
-        // the test with the tool's name instead of hanging the run (deadhop/server#10).
-        let reply = tokio::time::timeout(Duration::from_secs(60), c.call_tool(params)).await;
-        assert!(reply.is_ok(), "no reply to {tool} within 60 s");
+        // A request sent while the service is between relay links is never answered
+        // (relays keep no ephemeral gift wraps). Reads are sent again; anything else
+        // fails the test with the tool's name instead of hanging the run
+        // (deadhop/server#10).
+        let tries = if tool.starts_with("get_") { 6 } else { 1 };
+        let (mut reply, mut sent) = (None, 0);
+        while reply.is_none() && sent < tries {
+            sent += 1;
+            reply = tokio::time::timeout(Duration::from_secs(60 / tries), c.call_tool(params.clone()))
+                .await
+                .ok();
+        }
+        assert!(reply.is_some(), "no reply to {tool} within 60 s");
         match reply.unwrap() {
             Ok(CallToolResult {
                 structured_content: Some(v),
@@ -1976,21 +1999,31 @@ mod tests {
         assert_eq!(still(&pinned_before), 2);
         assert_eq!(still(&pooled_before), 0);
         assert!(open(&pooled_log).len() >= 2);
-        // Requests still arrive over the moved relay alone.
-        let transport = NostrClientTransport::new(
-            MiningSigner {
-                keys: Keys::generate(),
-                bits: 8,
-            },
-            NostrClientTransportConfig::default()
-                .with_relay_urls(vec![other_url.clone()])
-                .with_server_pubkey(&app.pubkey)
-                .with_encryption_mode(EncryptionMode::Required)
-                .with_gift_wrap_mode(GiftWrapMode::Ephemeral),
-        )
-        .await
-        .unwrap();
-        let public: Client = ().serve(transport).await.unwrap();
+        // Requests still arrive over the moved relay alone. Its new connection
+        // may not be subscribed yet, and an ephemeral request sent before that
+        // is never answered: try again, a few times.
+        let (mut public, mut tries) = (None, 0);
+        while public.is_none() {
+            tries += 1;
+            let transport = NostrClientTransport::new(
+                MiningSigner {
+                    keys: Keys::generate(),
+                    bits: 8,
+                },
+                NostrClientTransportConfig::default()
+                    .with_relay_urls(vec![other_url.clone()])
+                    .with_server_pubkey(&app.pubkey)
+                    .with_encryption_mode(EncryptionMode::Required)
+                    .with_gift_wrap_mode(GiftWrapMode::Ephemeral),
+            )
+            .await
+            .unwrap();
+            public = tokio::time::timeout(Duration::from_secs(10), ().serve(transport))
+                .await
+                .ok();
+            assert!(public.is_some() || tries < 5, "no answer after {tries} tries");
+        }
+        let public: Client = public.unwrap().unwrap();
         assert_eq!(call(&public, "get_info", json!({})).await.unwrap()["is_admin"], false);
         app.stop().await;
     }
