@@ -967,7 +967,7 @@ mod tests {
 
     /// Client signer that mines NIP-13 work into every event it signs, the
     /// same way the dashboard does in the browser.
-    #[derive(Debug)]
+    #[derive(Debug, Clone)]
     struct MiningSigner {
         keys: Keys,
         bits: u8,
@@ -1080,18 +1080,32 @@ mod tests {
             .script_pubkey()
     }
 
-    async fn connect<S: nostr_sdk::prelude::IntoNostrSigner>(s: &Stack, server: &str, signer: S) -> Client {
-        let transport = NostrClientTransport::new(
-            signer,
-            NostrClientTransportConfig::default()
-                .with_relay_urls(vec![s.relay_url.clone()])
-                .with_server_pubkey(server)
-                .with_encryption_mode(EncryptionMode::Required)
-                .with_gift_wrap_mode(GiftWrapMode::Ephemeral),
-        )
-        .await
-        .unwrap();
-        ().serve(transport).await.unwrap()
+    /// Relays keep no ephemeral gift wraps: an `initialize` sent before the
+    /// service has subscribed is lost, and it has no timeout of its own. Try
+    /// again, a few times, instead of hanging the run.
+    async fn connect<S: nostr_sdk::prelude::IntoNostrSigner + Clone>(s: &Stack, server: &str, signer: S) -> Client {
+        let (mut client, mut tries) = (None, 0);
+        while client.is_none() {
+            tries += 1;
+            let transport = NostrClientTransport::new(
+                signer.clone(),
+                NostrClientTransportConfig::default()
+                    .with_relay_urls(vec![s.relay_url.clone()])
+                    .with_server_pubkey(server)
+                    .with_encryption_mode(EncryptionMode::Required)
+                    .with_gift_wrap_mode(GiftWrapMode::Ephemeral),
+            )
+            .await
+            .unwrap();
+            client = tokio::time::timeout(Duration::from_secs(10), ().serve(transport))
+                .await
+                .ok();
+            assert!(
+                client.is_some() || tries < 5,
+                "no answer to initialize after {tries} tries"
+            );
+        }
+        client.unwrap().unwrap()
     }
 
     async fn call(c: &Client, tool: &'static str, args: Value) -> std::result::Result<Value, (i32, String)> {
