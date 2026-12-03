@@ -450,7 +450,12 @@ impl Service {
             .and_then(|j| serde_json::from_str::<crate::shield::Saved>(&j).ok())
         {
             Some(saved) => Shield::restore(saved, now),
-            None => Shield::new(now),
+            // A first start (or an upgrade) learns the usual rate from the
+            // last week's invoices, so a busy shop is not taken for spam.
+            None => Shield::seeded(
+                now,
+                db.count_created_since(now.saturating_sub(7 * DAY_SECS))? as f64 / 168.0,
+            ),
         };
         let svc = Service {
             shield: Mutex::new(shield),
@@ -1170,13 +1175,16 @@ impl Service {
     }
 
     /// Free the pool addresses whose invoices are over and past the grace,
-    /// recording their history first; retire any with too long a history, or
-    /// one the backend cannot read. Nothing is freed on a failed lookup.
+    /// recording their history first, and refresh the history of those already
+    /// free (only a payment in the last poll interval can still be missed);
+    /// retire any with too long a history, or one the backend cannot read.
+    /// Nothing is freed on a failed lookup.
     async fn release_pool(&self) -> Result<()> {
         let now = (self.clock)();
-        let rows = self
+        let mut rows = self
             .db
             .pool_releasable(now.saturating_sub(self.settings().late_grace_secs))?;
+        rows.extend(self.db.pool_free()?);
         for chunk in rows.chunks(POLL_CHUNK) {
             let scripts = chunk
                 .iter()

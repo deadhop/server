@@ -29,6 +29,7 @@ const GRACE: u64 = 600;
 #[world(init = Self::new)]
 struct Shop {
     usual: Option<f64>,
+    history: Option<u64>,
     mode: String,
     pool: u32,
     svc: Option<Arc<Service>>,
@@ -61,6 +62,7 @@ impl Shop {
     fn new() -> Shop {
         Shop {
             usual: None,
+            history: None,
             mode: "auto".into(),
             pool: 0,
             svc: None,
@@ -102,6 +104,26 @@ impl Shop {
         ];
         let cfg = Config::from_lookup(|k| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())).unwrap();
         let db = Db::open_in_memory().unwrap();
+        if let Some(per_hour) = self.history {
+            // A week of invoices from before the upgrade, and no shield state yet.
+            let n = per_hour * 168;
+            for i in 0..n {
+                let id = format!("{i:032x}");
+                let at = T0 - 7 * 86_400 + i * 7 * 86_400 / n;
+                let new = deadhop::db::NewInvoice {
+                    id: &id,
+                    amount_sat: 5_000,
+                    memo: "",
+                    created_at: at,
+                    expires_at: at + 3_600,
+                    creator: "past",
+                    key: "invoices",
+                };
+                db.insert(&new, &|i| Ok(format!("addr{i}"))).unwrap();
+                // Long over: the poller marked them expired then.
+                db.update(&id, deadhop::db::Status::Expired, 0, 0, None).unwrap();
+            }
+        }
         if let Some(per_hour) = self.usual {
             let saved = Saved {
                 baseline: per_hour,
@@ -213,6 +235,11 @@ fn work(token: &str, bits: u8) -> String {
 #[given(expr = "a shop that usually gets {int} invoices an hour")]
 fn usual(w: &mut Shop, n: u64) {
     w.usual = Some(n as f64);
+}
+
+#[given(expr = "a shop whose last week averaged {int} invoices an hour")]
+fn history(w: &mut Shop, n: u64) {
+    w.history = Some(n);
 }
 
 #[given(expr = "the shield mode is {string}")]

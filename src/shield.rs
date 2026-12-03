@@ -187,6 +187,13 @@ impl Shield {
         )
     }
 
+    /// A new shield whose baseline starts at `per_hour` (at least the floor).
+    pub fn seeded(now: u64, per_hour: f64) -> Shield {
+        let mut s = Shield::new(now);
+        s.baseline = per_hour.max(FLOOR_PER_HOUR);
+        s
+    }
+
     /// A shield as it was saved.
     pub fn restore(s: Saved, now: u64) -> Shield {
         Shield {
@@ -341,8 +348,12 @@ impl Shield {
             }
             _ => {}
         }
-        if self.state != State::Calm {
+        // An hour the operator held lowered still teaches: they judged the traffic real.
+        let held_down = self.override_.is_some_and(|o| !o.up && o.until >= now);
+        if self.state != State::Calm && !held_down {
             self.hour_calm = false;
+        }
+        if self.state != State::Calm {
             // Escalation: once a minute, against the admitted rate.
             if minute > self.level_at {
                 self.level_at = minute;
@@ -664,6 +675,41 @@ mod tests {
             until: t + 3_600,
         }));
         assert_eq!(s.level(t + 61, Mode::Auto), 0);
+    }
+
+    #[test]
+    fn a_seeded_baseline_and_hours_held_lowered_teach() {
+        assert_eq!(Shield::seeded(T0, 150.0).saved().baseline, 150.0);
+        assert_eq!(Shield::seeded(T0, 3.0).saved().baseline, FLOOR_PER_HOUR);
+        // Up on watch load, but held lowered by the operator for the hour: it learns.
+        let mut s = Shield::new(T0);
+        s.set_override(Some(Override {
+            up: false,
+            until: T0 + 7_200,
+        }));
+        for m in 0..60 {
+            burst(&mut s, T0 + m * 60, 5);
+            s.tick(
+                T0 + m * 60 + 30,
+                Inputs {
+                    watched: 5_000,
+                    ..quiet()
+                },
+                N,
+                1_800,
+            );
+        }
+        assert_eq!(s.saved().state, State::Challenging);
+        s.tick(
+            T0 + 3_600,
+            Inputs {
+                watched: 5_000,
+                ..quiet()
+            },
+            N,
+            1_800,
+        );
+        assert!(s.saved().baseline > FLOOR_PER_HOUR);
     }
 
     #[test]

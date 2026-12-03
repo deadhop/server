@@ -575,6 +575,16 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Pool addresses free to hand out: their recorded history is refreshed
+    /// each poll, so a payment that arrives while one sits free is not
+    /// counted for the next invoice on it.
+    pub fn pool_free(&self) -> Result<Vec<(u32, String)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT idx, address FROM pool WHERE busy = 0 AND retired = 0 ORDER BY idx")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Free a pool address, recording every transaction it has seen so far:
     /// the next invoice on it does not count them.
     pub fn pool_release(&self, idx: u32, seen: &[String]) -> Result<()> {

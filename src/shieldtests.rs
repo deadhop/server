@@ -488,6 +488,27 @@ async fn pooled_addresses_count_only_their_own_payments() {
 }
 
 #[tokio::test]
+async fn a_payment_while_an_address_sits_free_is_not_the_next_invoices() {
+    let r = rig(|c| {
+        c.shield.address_pool = 5;
+        c.late_grace_secs = 0;
+        c.default_expiry_secs = 60;
+    })
+    .await;
+    let a = r.create(10_000);
+    r.set_now(T0 + 61);
+    r.svc.poll_once().await.unwrap();
+    // Free now. Someone pays the old address; the next poll records it.
+    let script = r.svc.wallet.script_for(&a.address).unwrap();
+    r.fake.pay(&script, 10_000, 0);
+    r.svc.poll_once().await.unwrap();
+    let b = r.create(7_000);
+    assert_eq!(b.address, a.address);
+    r.svc.poll_once().await.unwrap();
+    assert_eq!(r.svc.db.get(&b.id).unwrap().unwrap().received_sat, 0);
+}
+
+#[tokio::test]
 async fn a_pool_address_with_a_long_history_is_retired() {
     let r = rig(|c| {
         c.shield.address_pool = 5;
