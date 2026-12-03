@@ -69,6 +69,10 @@ impl NetworkHost for Service {
         self.db.relay_events_since(since).map_err(to_engine)
     }
 
+    fn extra_findings(&self) -> Vec<crate::privacy::PrivacyCheck> {
+        self.account_finding().into_iter().collect()
+    }
+
     fn audit_facts(&self) -> AuditFacts {
         AuditFacts {
             service: "deadhop".into(),
@@ -178,8 +182,7 @@ impl Service {
 
     /// What can be learned about where this service runs (operators only).
     pub async fn privacy_audit(&self, caller: &Caller) -> Result<PrivacyAudit> {
-        let audit = self.net.privacy_audit(self, caller).await?;
-        Ok(crate::fresh::with_account(audit, self.account_finding()))
+        Ok(self.net.privacy_audit(self, caller).await?)
     }
 
     /// Look at the proxies again at once, and undo the change (once) if none

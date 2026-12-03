@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use crate::db::{InvoiceRow, Status};
 use crate::electrum::{Payment, MAX_HISTORY};
-use crate::fresh::{before_height, counts, with_account, AHEAD, AHEAD_EVERY_SECS, REORG_MARGIN, SHARED_POINTS};
+use crate::fresh::{before_height, counts, AHEAD, AHEAD_EVERY_SECS, REORG_MARGIN, SHARED_POINTS};
 use crate::service::tests::{rig, Rig, T0};
 use crate::service::GetInvoiceParams;
 use crate::wallet::scripthash;
@@ -131,10 +131,7 @@ async fn the_audit_says_whether_another_wallet_uses_the_account() {
     let shared = r.svc.privacy_audit(&r.admin()).await.unwrap();
     let c = shared.checks.iter().find(|c| c.id == "account_shared").unwrap();
     assert_eq!((c.result.as_str(), c.points), ("to_fix", SHARED_POINTS));
-    assert_eq!(
-        c.evidence[1..],
-        ["with payments   2", "index 3   has payments", "index 5   has payments"]
-    );
+    assert_eq!(c.evidence[1..], ["with payments   3, 5"]);
     assert!(c.fix.as_deref().unwrap().contains("new data directory"));
     assert_eq!(shared.score, calm.score - SHARED_POINTS);
 }
@@ -147,16 +144,4 @@ async fn a_failed_look_ahead_leaves_the_poll_alone() {
         .set(|s| s.error_on.insert("blockchain.scripthash.get_history".into()));
     r.svc.poll_once().await.unwrap();
     assert!(r.svc.ahead.lock().unwrap().is_none());
-}
-
-#[test]
-fn an_audit_without_the_finding_is_unchanged() {
-    let audit = crate::privacy::PrivacyAudit {
-        score: 90,
-        checked: 3,
-        total: 4,
-        ran_at: T0,
-        checks: Vec::new(),
-    };
-    assert_eq!(with_account(audit.clone(), None), audit);
 }
