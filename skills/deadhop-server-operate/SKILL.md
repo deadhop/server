@@ -33,6 +33,10 @@ guessing a setting: `https://deadhop.run/docs/<page>.md`.
 - **Check the first address before real money.** The service logs the receive address at
   index 0 on start. The user's wallet must list that exact address. A wrong key type (BIP-49
   or Taproot instead of BIP-84) still produces valid addresses the wallet never shows.
+- **Never turn on address reuse for the user.** `DEADHOP_ADDRESS_POOL` (with
+  `DEADHOP_ADDRESS_POOL_ACK=addresses-are-public`) makes every payment to a reused address
+  visible to everyone who paid it. Only the user may decide it, after reading
+  [configuration.md#address-reuse](https://deadhop.run/docs/configuration.md#address-reuse).
 - **Keep the Electrum server private**: on the same machine or a private network, never the
   internet. Whoever runs it, or can tamper with the link, decides which invoices look paid.
 
@@ -161,6 +165,8 @@ See [cli.md](https://deadhop.run/docs/cli.md).
 | Payments missing in the wallet | Gap limit too low, or a non-BIP-84 key: compare the first address |
 | Warning "DEADHOP_ELECTRUM is not on this machine" | Plain TCP to another host; prefer `tls://` with a pin |
 | No relay connects behind a proxy | `kill_switch` while the proxy is down (Tor needs a minute on first start) |
+| Customers see "One quick check" before their invoice | The spam shield is up (`DEADHOP_SHIELD=auto`); the dashboard's Spam shield page says why. It lowers itself after `DEADHOP_SHIELD_COOLDOWN_SECS` of quiet |
+| An older app or widget says "The service is busy" | The shield is up and that app can't answer checks; update it to a release that handles `data.challenge` |
 | Guest sees "public invoicing is switched off" | Expected default; add their key to `DEADHOP_ADMINS` or enable public invoicing |
 
 Invoice states and the protocol: [how-it-works.md](https://deadhop.run/docs/how-it-works.md),

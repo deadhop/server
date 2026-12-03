@@ -1,5 +1,6 @@
 //! deadhop: on-chain bitcoin payments served only over ContextVM (MCP over Nostr).
 pub mod app;
+pub mod challenge;
 pub mod config;
 pub mod db;
 pub mod electrum;
@@ -19,6 +20,7 @@ mod pooltests;
 pub mod pow;
 pub mod privacy;
 pub mod proxypool;
+pub mod puzzle;
 pub mod ratelimit;
 pub mod relay;
 pub mod relayhealth;
@@ -26,6 +28,11 @@ pub mod routes;
 pub mod service;
 pub mod settings;
 pub mod setup;
+pub mod shield;
+pub mod shieldsettings;
+#[cfg(test)]
+mod shieldtests;
+pub mod shieldtools;
 #[cfg(test)]
 mod snapshot;
 pub mod wallet;

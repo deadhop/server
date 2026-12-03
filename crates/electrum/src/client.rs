@@ -50,6 +50,8 @@ pub struct Payment {
     pub value_sat: u64,
     /// Block height, or `None` while unconfirmed.
     pub height: Option<u32>,
+    /// The transaction (lowercase hex), so a reused address can tell payments to earlier invoices apart.
+    pub txid: String,
 }
 
 /// Chain view of one script: its payments, or why they could not be read.
@@ -394,6 +396,7 @@ impl Electrum {
                 payments.push(Payment {
                     value_sat,
                     height: *height,
+                    txid: txid.clone(),
                 });
             }
         }
@@ -736,7 +739,27 @@ mod tests {
     }
 
     fn paid(value_sat: u64, height: Option<u32>) -> Payment {
-        Payment { value_sat, height }
+        Payment {
+            value_sat,
+            height,
+            txid: String::new(),
+        }
+    }
+
+    /// Payments without their txids, to compare with [`paid`].
+    fn bare(o: &ScriptOutcome) -> ScriptOutcome {
+        o.clone().map(|v| {
+            v.into_iter()
+                .map(|p| Payment {
+                    txid: String::new(),
+                    ..p
+                })
+                .collect()
+        })
+    }
+
+    fn bare_all(v: &[ScriptOutcome]) -> Vec<ScriptOutcome> {
+        v.iter().map(bare).collect()
     }
 
     /// Error of a snapshot that fails as a whole.
@@ -823,7 +846,7 @@ mod tests {
         f.set(|s| s.txs.insert(big, "ab".repeat(MAX_TX_LINE_BYTES as usize / 2 + 1)));
         let snap = f.client().snapshot(&[a.clone(), b.clone()]).await.unwrap();
         assert!(snap.payments[0].as_ref().unwrap_err().contains("too large"));
-        assert_eq!(snap.payments[1], Ok(vec![paid(2_000, Some(5))]));
+        assert_eq!(bare(&snap.payments[1]), Ok(vec![paid(2_000, Some(5))]));
 
         // All replies of one poll share one byte budget. Overrunning it fails
         // that script and every later one that still needs a fetch.
@@ -851,7 +874,7 @@ mod tests {
         assert!(e.to_string().contains("data budget"), "{e}");
         // The budget is per poll: the default one reads b again.
         let snap = f.client().snapshot(std::slice::from_ref(&b)).await.unwrap();
-        assert_eq!(snap.payments[0], Ok(vec![paid(2_000, Some(5))]));
+        assert_eq!(bare(&snap.payments[0]), Ok(vec![paid(2_000, Some(5))]));
     }
 
     #[tokio::test]
@@ -866,7 +889,7 @@ mod tests {
         let snap = client.snapshot(&[a.clone(), b.clone(), c.clone()]).await.unwrap();
         assert_eq!(snap.tip, 100);
         assert_eq!(
-            snap.payments,
+            bare_all(&snap.payments),
             vec![
                 Ok(vec![paid(5_000, Some(90)), paid(2_500, None)]),
                 Ok(vec![paid(1_000, None)]),
@@ -881,7 +904,7 @@ mod tests {
         f.set(|s| s.tip = 101);
         let snap = client.snapshot(std::slice::from_ref(&a)).await.unwrap();
         assert_eq!(snap.tip, 101);
-        assert_eq!(snap.payments[0].as_ref().unwrap()[0], paid(5_000, Some(95)));
+        assert_eq!(bare(&snap.payments[0]).unwrap()[0], paid(5_000, Some(95)));
         assert_eq!(gets(&f), 3);
 
         // No scripts at all is fine too.
@@ -896,7 +919,10 @@ mod tests {
         // The same transaction also shows up in b's history but pays b nothing.
         f.set(|s| s.history.entry(scripthash(&b)).or_default().push((txid.clone(), 50)));
         let snap = f.client().snapshot(&[a, b]).await.unwrap();
-        assert_eq!(snap.payments, vec![Ok(vec![paid(4_000, Some(50))]), Ok(vec![])]);
+        assert_eq!(
+            bare_all(&snap.payments),
+            vec![Ok(vec![paid(4_000, Some(50))]), Ok(vec![])]
+        );
         assert_eq!(
             f.set(|s| s.calls.iter().filter(|m| *m == "blockchain.transaction.get").count()),
             1
@@ -915,7 +941,9 @@ mod tests {
                 .push((txid.to_uppercase(), 50))
         });
         let snap = f.client().snapshot(&[a]).await.unwrap();
-        assert_eq!(snap.payments, vec![Ok(vec![paid(4_000, Some(50))])]);
+        assert_eq!(bare_all(&snap.payments), vec![Ok(vec![paid(4_000, Some(50))])]);
+        // The payment names its transaction, in lowercase.
+        assert_eq!(snap.payments[0].as_ref().unwrap()[0].txid, txid.to_lowercase());
     }
 
     #[tokio::test]
@@ -987,8 +1015,11 @@ mod tests {
             s.history.insert(scripthash(&poisoned), spam);
         });
         let snap = f.client().snapshot(&[poisoned.clone(), healthy.clone()]).await.unwrap();
-        assert_eq!(snap.payments[0], Err(format!("more than {MAX_HISTORY} transactions")));
-        assert_eq!(snap.payments[1], Ok(vec![paid(7_000, Some(60))]));
+        assert_eq!(
+            bare(&snap.payments[0]),
+            Err(format!("more than {MAX_HISTORY} transactions"))
+        );
+        assert_eq!(bare(&snap.payments[1]), Ok(vec![paid(7_000, Some(60))]));
 
         // The server cannot produce a transaction of the poisoned script.
         let f = FakeElectrum::start().await;
@@ -1009,7 +1040,10 @@ mod tests {
         f.set(|s| s.error_on.clear());
         f.set(|s| s.history.remove(&scripthash(&poisoned)));
         let snap = client.snapshot(&[poisoned, healthy]).await.unwrap();
-        assert_eq!(snap.payments, vec![Ok(vec![]), Ok(vec![paid(7_000, Some(60))])]);
+        assert_eq!(
+            bare_all(&snap.payments),
+            vec![Ok(vec![]), Ok(vec![paid(7_000, Some(60))])]
+        );
     }
 
     #[tokio::test]
@@ -1151,7 +1185,7 @@ mod tests {
             s.history.insert(scripthash(&a), vec![(txid.clone(), 10)]);
         });
         let snap = f.client().snapshot(&[a]).await.unwrap();
-        assert_eq!(snap.payments, vec![Ok(vec![paid(u64::MAX, Some(10))])]);
+        assert_eq!(bare_all(&snap.payments), vec![Ok(vec![paid(u64::MAX, Some(10))])]);
     }
 
     #[tokio::test]
