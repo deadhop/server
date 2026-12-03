@@ -60,10 +60,11 @@ pub struct Config {
     pub min_amount_sat: u64,
     /// Largest invoice amount.
     pub max_amount_sat: u64,
-    /// Cap on simultaneously open invoices before the public is refused.
+    /// Cap on watched invoices (open, or expired within the late-payment
+    /// grace) before the public is refused: the backstop for polling load.
     pub max_open_invoices: u64,
     /// Invoices (and therefore address indices) per 24 hours before the public
-    /// is refused. This is what bounds address-gap growth.
+    /// is refused. Off in effect by default: the spam shield is the first line.
     pub max_invoices_per_day: u64,
     /// Public invoice creations allowed per minute, all callers together.
     pub rate_global_per_min: u32,
@@ -86,6 +87,8 @@ pub struct Config {
     pub legacy_proxies: deadhop_netengine::legacy::ProxySettings,
     /// Forbid changing the proxy settings from the dashboard.
     pub proxy_locked: bool,
+    /// The spam shield and the address pool, as the environment set them.
+    pub shield: crate::shieldsettings::ShieldSettings,
 }
 
 /// Hard upper bound for any invoice amount: the bitcoin supply cap.
@@ -128,7 +131,7 @@ pub fn account_key(direct: Option<String>, file: Option<String>) -> Result<(Stri
 // The network names live in the common crate; kept at its old path.
 pub use deadhop_common::parse_network;
 
-fn parse_bool(key: &str, s: &str) -> Result<bool> {
+pub(crate) fn parse_bool(key: &str, s: &str) -> Result<bool> {
     match s {
         "1" | "true" | "yes" => Ok(true),
         "0" | "false" | "no" => Ok(false),
@@ -366,13 +369,13 @@ impl Config {
             max_amount_sat,
             max_open_invoices: num(
                 "DEADHOP_MAX_OPEN_INVOICES",
-                500,
+                5_000,
                 bounds::MAX_OPEN_INVOICES.0,
                 bounds::MAX_OPEN_INVOICES.1,
             )?,
             max_invoices_per_day: num(
                 "DEADHOP_MAX_INVOICES_PER_DAY",
-                2_000,
+                bounds::MAX_INVOICES_PER_DAY.1,
                 bounds::MAX_INVOICES_PER_DAY.0,
                 bounds::MAX_INVOICES_PER_DAY.1,
             )?,
@@ -411,6 +414,7 @@ impl Config {
             proxies,
             legacy_proxies,
             proxy_locked: flag("DEADHOP_PROXY_LOCKED", false)?,
+            shield: crate::shieldsettings::ShieldSettings::from_lookup(&get)?,
         })
     }
 }
@@ -501,7 +505,7 @@ pub(crate) mod tests {
         assert_eq!((c.min_amount_sat, c.max_amount_sat), (1_000, 100_000_000));
         assert_eq!(
             (c.max_open_invoices, c.rate_global_per_min, c.rate_per_key_per_min),
-            (500, 30, 6)
+            (5_000, 30, 6)
         );
         assert_eq!((c.poll_secs, c.late_grace_secs), (10, 86_400));
         assert_eq!(
@@ -510,7 +514,7 @@ pub(crate) mod tests {
                 c.rate_requests_per_min,
                 c.rate_requests_per_key_per_min
             ),
-            (2_000, 1_200, 120)
+            (1_000_000, 1_200, 120)
         );
         assert!(c.warnings().is_empty());
     }

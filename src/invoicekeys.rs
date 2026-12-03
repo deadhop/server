@@ -472,6 +472,7 @@ mod tests {
             memo: None,
             expiry_secs: None,
             key: key.map(String::from),
+            challenge: None,
         }
     }
 

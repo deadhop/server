@@ -67,6 +67,12 @@ pub struct InvoiceRow {
     pub creator: String,
     /// The invoice key it came in on (or was booked to by an operator).
     pub key: String,
+    /// Insertion order: the cursor `list_invoices` pages by (indices repeat
+    /// once addresses are pooled).
+    pub seq: u32,
+    /// Transactions the address had already seen when this invoice took it
+    /// (a pooled address): they paid earlier invoices and never count here.
+    pub prior_txids: Vec<String>,
 }
 
 /// Fields supplied when creating an invoice.
@@ -106,14 +112,28 @@ pub struct Totals {
     pub next_index: u32,
 }
 
+/// The address pool as it is (see [`Db::pool_stats`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct PoolStats {
+    /// Addresses in the pool.
+    pub members: u64,
+    /// Of those, the ones an invoice holds now.
+    pub busy: u64,
+    /// Addresses taken out of the pool for good (too long a history).
+    pub retired: u64,
+    /// Addresses that carry more than one invoice.
+    pub reused: u64,
+}
+
 const COLUMNS: &str =
-    "id, idx, address, amount_sat, memo, status, received_sat, confirmed_sat, created_at, expires_at, settled_at, creator, key";
+    "id, idx, address, amount_sat, memo, status, received_sat, confirmed_sat, created_at, expires_at, \
+     settled_at, creator, key, rowid, prior_txids";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS invoices (
     id            TEXT PRIMARY KEY,
-    idx           INTEGER NOT NULL UNIQUE,
-    address       TEXT NOT NULL UNIQUE,
+    idx           INTEGER NOT NULL,
+    address       TEXT NOT NULL,
     amount_sat    INTEGER NOT NULL,
     memo          TEXT NOT NULL,
     status        TEXT NOT NULL,
@@ -123,10 +143,17 @@ CREATE TABLE IF NOT EXISTS invoices (
     expires_at    INTEGER NOT NULL,
     settled_at    INTEGER,
     creator       TEXT NOT NULL,
-    key           TEXT NOT NULL DEFAULT 'invoices'
+    key           TEXT NOT NULL DEFAULT 'invoices',
+    prior_txids   TEXT NOT NULL DEFAULT '[]'
 );
-CREATE INDEX IF NOT EXISTS invoices_status ON invoices(status);
-CREATE INDEX IF NOT EXISTS invoices_settled ON invoices(settled_at);
+CREATE TABLE IF NOT EXISTS pool (
+    idx        INTEGER PRIMARY KEY,
+    address    TEXT NOT NULL UNIQUE,
+    last_used  INTEGER NOT NULL,
+    busy       INTEGER NOT NULL,
+    retired    INTEGER NOT NULL DEFAULT 0,
+    seen_txids TEXT NOT NULL DEFAULT '[]'
+);
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -168,6 +195,52 @@ CREATE TABLE IF NOT EXISTS service_keys (
     created_by       TEXT NOT NULL,
     archived_at      INTEGER
 );
+";
+
+/// Appended to the database's file name for the copy kept before the rebuild.
+pub const BEFORE_POOL_SUFFIX: &str = ".before-0.2";
+
+/// Pool members, busy ones and retired ones.
+const POOL_COUNTS: &str = "SELECT COALESCE(SUM(retired = 0), 0), COALESCE(SUM(busy = 1 AND retired = 0), 0),
+     COALESCE(SUM(retired = 1), 0) FROM pool";
+/// Addresses that carry more than one invoice.
+const POOL_REUSED: &str = "SELECT COUNT(*) FROM (SELECT idx FROM invoices GROUP BY idx HAVING COUNT(*) > 1)";
+
+/// Indexes of the invoices table, created after any rebuild.
+const INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS invoices_status ON invoices(status);
+CREATE INDEX IF NOT EXISTS invoices_settled ON invoices(settled_at);
+CREATE INDEX IF NOT EXISTS invoices_idx ON invoices(idx);
+CREATE INDEX IF NOT EXISTS invoices_address ON invoices(address);
+";
+
+/// Databases from before the address pool made `idx` and `address` unique.
+/// SQLite cannot drop a constraint, so the table is rebuilt once, keeping
+/// every row and its rowid (the order invoices were made in).
+const HAS_UNIQUE: &str = "SELECT COUNT(*) FROM pragma_index_list('invoices') WHERE origin = 'u'";
+const REBUILD: &str = "
+CREATE TABLE invoices_rebuilt (
+    id            TEXT PRIMARY KEY,
+    idx           INTEGER NOT NULL,
+    address       TEXT NOT NULL,
+    amount_sat    INTEGER NOT NULL,
+    memo          TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    received_sat  INTEGER NOT NULL DEFAULT 0,
+    confirmed_sat INTEGER NOT NULL DEFAULT 0,
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    settled_at    INTEGER,
+    creator       TEXT NOT NULL,
+    key           TEXT NOT NULL DEFAULT 'invoices',
+    prior_txids   TEXT NOT NULL DEFAULT '[]'
+);
+INSERT INTO invoices_rebuilt (rowid, id, idx, address, amount_sat, memo, status, received_sat, confirmed_sat,
+                              created_at, expires_at, settled_at, creator, key)
+    SELECT rowid, id, idx, address, amount_sat, memo, status, received_sat, confirmed_sat,
+           created_at, expires_at, settled_at, creator, key FROM invoices;
+DROP TABLE invoices;
+ALTER TABLE invoices_rebuilt RENAME TO invoices;
 ";
 
 /// Databases from before invoice keys: every invoice came in on the original key.
@@ -230,7 +303,10 @@ pub struct DbCheck {
     pub invoices: u64,
 }
 
-fn row_to_invoice(r: &Row<'_>) -> rusqlite::Result<(InvoiceRow, String)> {
+/// A row as read: the invoice, its status and its prior txids, both still to check.
+type RawInvoice = (InvoiceRow, String, String);
+
+fn row_to_invoice(r: &Row<'_>) -> rusqlite::Result<RawInvoice> {
     let status: String = r.get(5)?;
     Ok((
         InvoiceRow {
@@ -247,8 +323,11 @@ fn row_to_invoice(r: &Row<'_>) -> rusqlite::Result<(InvoiceRow, String)> {
             settled_at: r.get(10)?,
             creator: r.get(11)?,
             key: r.get(12)?,
+            seq: r.get(13)?,
+            prior_txids: Vec::new(),
         },
         status,
+        r.get(14)?,
     ))
 }
 
@@ -299,10 +378,29 @@ fn bucket_row(r: &Row<'_>) -> rusqlite::Result<(u64, u64, u64)> {
     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
 }
 
-fn finish(pair: (InvoiceRow, String)) -> Result<InvoiceRow> {
-    let (mut row, status) = pair;
+fn finish(raw: RawInvoice) -> Result<InvoiceRow> {
+    let (mut row, status, prior) = raw;
     row.status = Status::parse(&status)?;
+    row.prior_txids = txids(&prior)?;
     Ok(row)
+}
+
+/// Write a consistent copy of the database behind `conn` to `path`.
+fn vacuum_into(conn: &Connection, path: &Path) -> Result<()> {
+    let target = path
+        .to_str()
+        .ok_or_else(|| Error::Config("backup path is not valid UTF-8".into()))?;
+    conn.execute("VACUUM INTO ?1", [target])?;
+    Ok(())
+}
+
+/// A stored JSON list of txids.
+fn txids(json: &str) -> Result<Vec<String>> {
+    serde_json::from_str(json).map_err(|_| Error::Chain("corrupt txid list in database".into()))
+}
+
+fn txids_json(txids: &[String]) -> String {
+    serde_json::to_string(txids).expect("strings always serialize")
 }
 
 /// Handle to the invoice database.
@@ -322,21 +420,34 @@ impl Db {
             .open(path)?;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         drop(file);
-        Self::init(Connection::open(path)?)
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(BEFORE_POOL_SUFFIX);
+        Self::init(Connection::open(path)?, Some(Path::new(&backup)))
     }
 
     /// Private in-memory database (tests, dry runs).
     pub fn open_in_memory() -> Result<Db> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(conn: Connection) -> Result<Db> {
+    fn init(mut conn: Connection, backup: Option<&Path>) -> Result<Db> {
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
         conn.execute_batch(SCHEMA)?;
         let has_key: bool = conn.query_row(HAS_KEY_COLUMN, [], |r| r.get(0))?;
         if !has_key {
             conn.execute_batch(ADD_KEY_COLUMN)?;
         }
+        let unique: u32 = conn.query_row(HAS_UNIQUE, [], |r| r.get(0))?;
+        if unique > 0 {
+            // A copy of the database as it was, once, before the one rebuild.
+            if let Some(path) = backup.filter(|p| !p.exists()) {
+                vacuum_into(&conn, path)?;
+            }
+            let tx = conn.transaction()?;
+            tx.execute_batch(REBUILD)?;
+            tx.commit()?;
+        }
+        conn.execute_batch(INDEXES)?;
         conn.execute_batch(KEY_INDEX)?;
         // Databases from before the high-water mark existed: start it above
         // every index already used.
@@ -353,20 +464,65 @@ impl Db {
     /// Allocate the next derivation index and store a new invoice atomically.
     /// `derive` turns the index into the receiving address.
     pub fn insert(&self, new: &NewInvoice<'_>, derive: &dyn Fn(u32) -> Result<String>) -> Result<InvoiceRow> {
+        self.insert_pooled(new, derive, 0)
+    }
+
+    /// [`Db::insert`], reusing an address from a pool of up to `pool` (0: no
+    /// pool). A free pool address is taken first, least recently used; while
+    /// the pool is smaller than `pool`, a fresh address joins it; when every
+    /// one is busy, the invoice gets a fresh address outside the pool.
+    pub fn insert_pooled(
+        &self,
+        new: &NewInvoice<'_>,
+        derive: &dyn Fn(u32) -> Result<String>,
+        pool: u32,
+    ) -> Result<InvoiceRow> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let index: u32 = tx.query_row(
-            "SELECT MAX(COALESCE((SELECT MAX(idx) + 1 FROM invoices), 0),
-                        COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?1), 0))",
-            [NEXT_INDEX],
-            |r| r.get(0),
-        )?;
-        let address = derive(index)?;
-        let next = (u64::from(index) + 1).to_string();
-        tx.execute(UPSERT_META, params![NEXT_INDEX, next])?;
+        let free: Option<(u32, String, String)> = if pool == 0 {
+            None
+        } else {
+            tx.query_row(
+                "SELECT idx, address, seen_txids FROM pool
+                 WHERE busy = 0 AND idx IN (SELECT idx FROM pool WHERE retired = 0 ORDER BY idx LIMIT ?1)
+                 ORDER BY last_used, idx LIMIT 1",
+                [pool],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+        };
+        let (index, address, prior) = match free {
+            Some((index, address, seen)) => {
+                tx.execute(
+                    "UPDATE pool SET busy = 1, last_used = ?2 WHERE idx = ?1",
+                    params![index, new.created_at],
+                )?;
+                (index, address, txids(&seen)?)
+            }
+            None => {
+                let index: u32 = tx.query_row(
+                    "SELECT MAX(COALESCE((SELECT MAX(idx) + 1 FROM invoices), 0),
+                                COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?1), 0))",
+                    [NEXT_INDEX],
+                    |r| r.get(0),
+                )?;
+                let address = derive(index)?;
+                let next = (u64::from(index) + 1).to_string();
+                tx.execute(UPSERT_META, params![NEXT_INDEX, next])?;
+                let members: u32 = tx.query_row("SELECT COUNT(*) FROM pool WHERE retired = 0", [], |r| r.get(0))?;
+                if members < pool {
+                    tx.execute(
+                        "INSERT INTO pool (idx, address, last_used, busy) VALUES (?1, ?2, ?3, 1)",
+                        params![index, address, new.created_at],
+                    )?;
+                }
+                (index, address, Vec::new())
+            }
+        };
         tx.execute(
-            "INSERT INTO invoices (id, idx, address, amount_sat, memo, status, created_at, expires_at, creator, key)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9)",
+            "INSERT INTO invoices (id, idx, address, amount_sat, memo, status, created_at, expires_at, creator, key,
+                                   prior_txids)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, ?10)",
             params![
                 new.id,
                 index,
@@ -376,9 +532,11 @@ impl Db {
                 new.created_at,
                 new.expires_at,
                 new.creator,
-                new.key
+                new.key,
+                txids_json(&prior)
             ],
         )?;
+        let seq: u32 = tx.query_row("SELECT last_insert_rowid()", [], |r| r.get(0))?;
         tx.commit()?;
         Ok(InvoiceRow {
             id: new.id.to_string(),
@@ -394,7 +552,78 @@ impl Db {
             settled_at: None,
             creator: new.creator.to_string(),
             key: new.key.to_string(),
+            seq,
+            prior_txids: prior,
         })
+    }
+
+    /// Pool addresses whose invoices are all over and past the late-payment
+    /// grace (`cutoff`: an invoice that ended before it is over): they may be
+    /// released once their history is recorded.
+    pub fn pool_releasable(&self, cutoff: u64) -> Result<Vec<(u32, String)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT p.idx, p.address FROM pool p
+             WHERE p.busy = 1 AND p.retired = 0 AND NOT EXISTS (
+                 SELECT 1 FROM invoices i WHERE i.idx = p.idx AND (
+                     i.status IN ('pending', 'detected')
+                     OR (i.status = 'expired' AND i.expires_at >= ?1)
+                     OR (i.status = 'confirmed' AND i.settled_at >= ?1)))
+             ORDER BY p.idx",
+        )?;
+        let rows = stmt.query_map([cutoff], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Pool addresses free to hand out: their recorded history is refreshed
+    /// each poll, so a payment that arrives while one sits free is not
+    /// counted for the next invoice on it.
+    pub fn pool_free(&self) -> Result<Vec<(u32, String)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT idx, address FROM pool WHERE busy = 0 AND retired = 0 ORDER BY idx")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Free a pool address, recording every transaction it has seen so far:
+    /// the next invoice on it does not count them.
+    pub fn pool_release(&self, idx: u32, seen: &[String]) -> Result<()> {
+        self.lock().execute(
+            "UPDATE pool SET busy = 0, seen_txids = ?2 WHERE idx = ?1",
+            params![idx, txids_json(seen)],
+        )?;
+        Ok(())
+    }
+
+    /// Take a pool address out of use for good (its history is too long to
+    /// watch); a fresh address takes its place.
+    pub fn pool_retire(&self, idx: u32) -> Result<()> {
+        self.lock()
+            .execute("UPDATE pool SET busy = 0, retired = 1 WHERE idx = ?1", [idx])?;
+        Ok(())
+    }
+
+    /// The pool as it is: members, busy ones, retired ones, and how many
+    /// addresses (pooled or not) carry more than one invoice.
+    pub fn pool_stats(&self) -> Result<PoolStats> {
+        let conn = self.lock();
+        let (members, busy, retired) = conn.query_row(POOL_COUNTS, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let reused = conn.query_row(POOL_REUSED, [], |r| r.get(0))?;
+        Ok(PoolStats {
+            members,
+            busy,
+            retired,
+            reused,
+        })
+    }
+
+    /// Invoices created in `[from, to)`: how many, and how many received nothing.
+    pub fn unpaid_between(&self, from: u64, to: u64) -> Result<(u64, u64)> {
+        Ok(self.lock().query_row(
+            "SELECT COUNT(*), COALESCE(SUM(received_sat = 0), 0) FROM invoices WHERE created_at >= ?1 AND created_at < ?2",
+            [from, to],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
     }
 
     /// Run arbitrary SQL (tests use this to simulate storage damage).
@@ -417,7 +646,7 @@ impl Db {
     }
 
     /// Newest-first page of invoices, optionally filtered by status, strictly
-    /// below derivation index `before`.
+    /// before the cursor `before` (an invoice's `seq`).
     pub fn list(&self, status: Option<Status>, before: Option<u32>, limit: u32) -> Result<Vec<InvoiceRow>> {
         self.list_keyed(status, before, limit, None)
     }
@@ -433,8 +662,8 @@ impl Db {
         let conn = self.lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT {COLUMNS} FROM invoices
-             WHERE (?1 IS NULL OR status = ?1) AND (?2 IS NULL OR idx < ?2) AND (?4 IS NULL OR key = ?4)
-             ORDER BY idx DESC LIMIT ?3"
+             WHERE (?1 IS NULL OR status = ?1) AND (?2 IS NULL OR rowid < ?2) AND (?4 IS NULL OR key = ?4)
+             ORDER BY rowid DESC LIMIT ?3"
         ))?;
         let status = status.map(Status::as_str);
         let rows = stmt.query_map(params![status, before, limit, key], row_to_invoice)?;
@@ -799,11 +1028,7 @@ impl Db {
     /// Write a consistent copy of the whole database to `path`, which must
     /// not exist yet.
     pub fn backup_to(&self, path: &Path) -> Result<()> {
-        let target = path
-            .to_str()
-            .ok_or_else(|| Error::Config("backup path is not valid UTF-8".into()))?;
-        self.lock().execute("VACUUM INTO ?1", [target])?;
-        Ok(())
+        vacuum_into(&self.lock(), path)
     }
 
     /// Delete every invoice (and with `settings`, the stored setting
@@ -879,7 +1104,8 @@ mod tests {
         let ids = |rows: Vec<InvoiceRow>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
         assert_eq!(ids(db.list(None, None, 10).unwrap()), ["e", "d", "c", "b", "a"]);
         assert_eq!(ids(db.list(None, None, 2).unwrap()), ["e", "d"]);
-        assert_eq!(ids(db.list(None, Some(3), 2).unwrap()), ["c", "b"]);
+        // The cursor is the insertion order (seq 1 to 5 here).
+        assert_eq!(ids(db.list(None, Some(4), 2).unwrap()), ["c", "b"]);
         assert_eq!(ids(db.list(Some(Status::Expired), None, 10).unwrap()), ["e", "d"]);
         assert_eq!(
             ids(db.list(Some(Status::Pending), Some(0), 10).unwrap()),
@@ -1138,7 +1364,7 @@ mod tests {
         db.execute_raw("DELETE FROM meta");
         // As if opened for the first time by this version.
         let conn = std::mem::replace(&mut *db.lock(), Connection::open_in_memory().unwrap());
-        let db = Db::init(conn).unwrap();
+        let db = Db::init(conn, None).unwrap();
         assert_eq!(db.totals().unwrap().next_index, 1);
     }
 
@@ -1232,7 +1458,7 @@ mod tests {
              VALUES ('old', 0, 'a0', 1, '', 'pending', 1, 2, 'c');",
         )
         .unwrap();
-        let db = Db::init(conn).unwrap();
+        let db = Db::init(conn, None).unwrap();
         assert_eq!(db.get("old").unwrap().unwrap().key, "invoices");
         assert_eq!(db.list_keyed(None, None, 5, Some("invoices")).unwrap().len(), 1);
     }
@@ -1243,5 +1469,116 @@ mod tests {
             assert_eq!(Status::parse(s.as_str()).unwrap(), s);
             assert_eq!(serde_json::to_string(&s).unwrap(), format!("\"{}\"", s.as_str()));
         }
+    }
+
+    #[test]
+    fn a_pool_reuses_free_addresses_and_grows_to_its_size() {
+        let db = Db::open_in_memory().unwrap();
+        let a = db.insert_pooled(&new("a", 100, 200), &addr, 2).unwrap();
+        let b = db.insert_pooled(&new("b", 101, 200), &addr, 2).unwrap();
+        // Both busy and the pool full: a fresh address outside it.
+        let c = db.insert_pooled(&new("c", 102, 200), &addr, 2).unwrap();
+        assert_eq!((a.index, b.index, c.index), (0, 1, 2));
+        assert_eq!(
+            db.pool_stats().unwrap(),
+            PoolStats {
+                members: 2,
+                busy: 2,
+                retired: 0,
+                reused: 0
+            }
+        );
+        // Nothing is over yet.
+        assert_eq!(db.pool_releasable(150).unwrap(), Vec::<(u32, String)>::new());
+        // a expired at 200, b settled at 210: over once the cutoff passes them.
+        db.update("a", Status::Expired, 0, 0, None).unwrap();
+        db.update("b", Status::Confirmed, 5, 5, Some(210)).unwrap();
+        assert_eq!(db.pool_releasable(200).unwrap(), Vec::<(u32, String)>::new());
+        assert_eq!(db.pool_releasable(201).unwrap(), vec![(0, "addr0".to_string())]);
+        assert_eq!(db.pool_releasable(211).unwrap().len(), 2);
+        db.pool_release(0, &["t1".to_string()]).unwrap();
+        db.pool_release(1, &[]).unwrap();
+        // The least recently used free address is taken, with what it had seen.
+        let d = db.insert_pooled(&new("d", 300, 400), &addr, 2).unwrap();
+        assert_eq!(
+            (d.index, d.address.as_str(), d.prior_txids.clone()),
+            (0, "addr0", vec!["t1".to_string()])
+        );
+        assert_eq!(db.get("d").unwrap().unwrap().prior_txids, vec!["t1".to_string()]);
+        assert_eq!(db.pool_stats().unwrap().reused, 1);
+        // A smaller pool only uses its first members.
+        db.update("d", Status::Expired, 0, 0, None).unwrap();
+        db.pool_release(0, &[]).unwrap();
+        db.execute_raw("UPDATE pool SET last_used = 0 WHERE idx = 1");
+        assert_eq!(db.insert_pooled(&new("e", 500, 600), &addr, 1).unwrap().index, 0);
+        // A retired address leaves room for a fresh one.
+        db.pool_retire(1).unwrap();
+        let f = db.insert_pooled(&new("f", 501, 600), &addr, 2).unwrap();
+        assert_eq!(f.index, 3);
+        assert_eq!(
+            db.pool_stats().unwrap(),
+            PoolStats {
+                members: 2,
+                busy: 2,
+                retired: 1,
+                reused: 1
+            }
+        );
+        // Without a pool, nothing is reused.
+        assert_eq!(db.insert(&new("g", 502, 600), &addr).unwrap().index, 4);
+    }
+
+    #[test]
+    fn unpaid_share_and_corrupt_txid_lists() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert(&new("a", 100, 200), &addr).unwrap();
+        db.insert(&new("b", 110, 200), &addr).unwrap();
+        db.update("b", Status::Detected, 5, 0, None).unwrap();
+        assert_eq!(db.unpaid_between(100, 111).unwrap(), (2, 1));
+        assert_eq!(db.unpaid_between(0, 100).unwrap(), (0, 0));
+        db.execute_raw("UPDATE invoices SET prior_txids = 'x' WHERE id = 'a'");
+        assert!(db.get("a").unwrap_err().to_string().contains("txid list"));
+        db.execute_raw("INSERT INTO pool (idx, address, last_used, busy, seen_txids) VALUES (9, 'z', 0, 0, 'x')");
+        assert!(db.insert_pooled(&new("c", 120, 200), &addr, 5).is_err());
+    }
+
+    #[test]
+    fn a_database_from_before_the_pool_is_rebuilt_once_and_backed_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deadhop.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE invoices (id TEXT PRIMARY KEY, idx INTEGER NOT NULL UNIQUE, address TEXT NOT NULL UNIQUE,
+                 amount_sat INTEGER NOT NULL, memo TEXT NOT NULL, status TEXT NOT NULL,
+                 received_sat INTEGER NOT NULL DEFAULT 0, confirmed_sat INTEGER NOT NULL DEFAULT 0,
+                 created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, settled_at INTEGER, creator TEXT NOT NULL);
+                 INSERT INTO invoices (id, idx, address, amount_sat, memo, status, created_at, expires_at, creator)
+                 VALUES ('a', 0, 'addr0', 5, '', 'pending', 1, 2, 'k'), ('b', 1, 'addr1', 6, '', 'expired', 3, 4, 'k');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(BEFORE_POOL_SUFFIX);
+        assert!(Path::new(&backup).exists(), "a copy is kept before the rebuild");
+        let rows = db.list(None, None, 10).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.id.as_str(), r.seq, r.key.as_str()))
+                .collect::<Vec<_>>(),
+            [("b", 2, "invoices"), ("a", 1, "invoices")]
+        );
+        // idx and address may repeat now.
+        db.execute_raw(
+            "INSERT INTO invoices (id, idx, address, amount_sat, memo, status, created_at, expires_at, creator)
+             VALUES ('c', 0, 'addr0', 5, '', 'pending', 5, 6, 'k')",
+        );
+        drop(db);
+        // Opened again: nothing left to rebuild, and the first copy stays as it was.
+        let modified = std::fs::metadata(&backup).unwrap().modified().unwrap();
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.list(None, None, 10).unwrap().len(), 3);
+        assert_eq!(std::fs::metadata(&backup).unwrap().modified().unwrap(), modified);
     }
 }

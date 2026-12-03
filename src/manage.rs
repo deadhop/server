@@ -1805,6 +1805,7 @@ pub(crate) mod tests {
             memo: None,
             expiry_secs: None,
             key: None,
+            challenge: None,
         };
         assert_eq!(code(r.svc.create_invoice(&r.admin(), p.clone())), "paused");
         assert_eq!(
@@ -2671,6 +2672,7 @@ pub(crate) mod tests {
                 memo: None,
                 expiry_secs: None,
                 key: None,
+                challenge: None,
             };
             svc.create_invoice(&admin_of(&keys, T0 - 500, 1), p).unwrap();
         }

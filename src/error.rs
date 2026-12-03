@@ -20,6 +20,9 @@ pub enum Error {
     NotFound,
     #[error("service at capacity")]
     Capacity,
+    /// The request needs a check first; sent as `capacity` with the challenge.
+    #[error("a check is needed: see data.challenge")]
+    Challenge(Box<crate::challenge::Challenge>),
     #[error("invoicing is stopped by the operator")]
     Paused,
     #[error("service temporarily unavailable")]
@@ -96,7 +99,7 @@ impl Error {
             Error::RateLimited => "rate_limited",
             Error::Unauthorized => "unauthorized",
             Error::NotFound => "not_found",
-            Error::Capacity => "capacity",
+            Error::Capacity | Error::Challenge(_) => "capacity",
             Error::Paused => "paused",
             Error::Unavailable => "unavailable",
             Error::Config(_) | Error::Chain(_) | Error::Db(_) | Error::Io(_) | Error::Transport(_) => "internal",
