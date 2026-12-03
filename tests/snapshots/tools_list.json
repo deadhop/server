@@ -1324,6 +1324,34 @@
   {
     "description": "Create an on-chain invoice with a fresh address. Non-operators must mine NIP-13 proof of work into the request event.",
     "inputSchema": {
+      "$defs": {
+        "ChallengeAnswer": {
+          "additionalProperties": false,
+          "description": "How a client answers a challenge (`create_invoice`'s `challenge`).",
+          "properties": {
+            "answer": {
+              "description": "The puzzle's answer; leave out to take the work route.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "nonce": {
+              "description": "Work on the token: 1 to 16 lowercase hex characters, a big-endian u64\nsuch that SHA-256(token bytes ‖ nonce) has at least `work_bits` leading\nzero bits (the puzzle's own `work_bits` when an answer is given).",
+              "type": "string"
+            },
+            "token": {
+              "description": "The `token` of the challenge (`data.challenge.token` of the `capacity` error).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "token",
+            "nonce"
+          ],
+          "type": "object"
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
@@ -1332,6 +1360,18 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "challenge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChallengeAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The answer to a check. While the service sees spam, a request without\na pass gets the error `capacity` with `data.challenge` instead of an\ninvoice. Send the same request again with `challenge`: either the work\nroute (`token` and `nonce`, where SHA-256 of the decoded token bytes\nfollowed by the nonce as 8 big-endian bytes has `work_bits` leading zero\nbits), or the puzzle route (also `answer`, with the puzzle's own\n`work_bits`). Passing gives this key a short pass."
         },
         "expiry_secs": {
           "default": null,
@@ -3966,6 +4006,403 @@
     }
   },
   {
+    "description": "Operators only: the spam shield (state, signals, counts), its settings and the address pool.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "get_shield",
+    "outputSchema": {
+      "$defs": {
+        "Counts": {
+          "description": "What happened to checked requests since the shield last went up.",
+          "properties": {
+            "challenged": {
+              "description": "Challenges issued.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "passed_puzzle": {
+              "description": "Passed with a puzzle (and its work).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "passed_work": {
+              "description": "Passed with work alone.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "refused": {
+              "description": "Refused at the backstop (watched invoices or the daily cap).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "wrong": {
+              "description": "Wrong, spent or expired answers.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "challenged",
+            "passed_puzzle",
+            "passed_work",
+            "wrong",
+            "refused"
+          ],
+          "type": "object"
+        },
+        "Mode": {
+          "description": "When public invoice requests are checked.",
+          "oneOf": [
+            {
+              "const": "auto",
+              "description": "Only while spam is seen, and for the cooldown after it.",
+              "type": "string"
+            },
+            {
+              "const": "always",
+              "description": "Every public invoice request.",
+              "type": "string"
+            },
+            {
+              "const": "never",
+              "description": "Never: only the limits, which then refuse as they always did.",
+              "type": "string"
+            }
+          ]
+        },
+        "Override": {
+          "description": "An operator's override, until a time.",
+          "properties": {
+            "until": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "up": {
+              "description": "`true`: keep the shield up; `false`: keep it lowered.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "up",
+            "until"
+          ],
+          "type": "object"
+        },
+        "Point": {
+          "description": "One point of the series the dashboard draws: a minute, its verified\nrequests and its admitted invoices.",
+          "properties": {
+            "admitted": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "at": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "attempts": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "at",
+            "attempts",
+            "admitted"
+          ],
+          "type": "object"
+        },
+        "PoolView": {
+          "description": "The address pool: how big it may grow, and how it is now.",
+          "properties": {
+            "busy": {
+              "description": "Of those, the ones an invoice holds now.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "members": {
+              "description": "Addresses in the pool.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "retired": {
+              "description": "Addresses taken out of the pool for good (too long a history).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reused": {
+              "description": "Addresses that carry more than one invoice.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "size": {
+              "description": "Addresses the pool may hold (0: off, every invoice gets a new address).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "size",
+            "members",
+            "busy",
+            "retired",
+            "reused"
+          ],
+          "type": "object"
+        },
+        "PuzzleKind": {
+          "description": "A kind of puzzle people may be asked to solve.",
+          "enum": [
+            "characters",
+            "upright",
+            "odd",
+            "count"
+          ],
+          "type": "string"
+        },
+        "Sensitivity": {
+          "description": "How far above the shop's usual traffic counts as spam.",
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ],
+          "type": "string"
+        },
+        "ShieldSettings": {
+          "description": "Every shield setting.",
+          "properties": {
+            "address_pool": {
+              "description": "Addresses in the reuse pool (0: every invoice gets a new address).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cooldown_secs": {
+              "description": "Quiet seconds before the shield lowers itself.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mode": {
+              "$ref": "#/$defs/Mode"
+            },
+            "pass_invoices": {
+              "description": "How many invoices a pass covers, at most.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pass_secs": {
+              "description": "How long a passed check lets the same key create invoices unchecked (0: never).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "puzzles": {
+              "description": "The puzzles people may get (none: only the work route).",
+              "items": {
+                "$ref": "#/$defs/PuzzleKind"
+              },
+              "type": "array"
+            },
+            "random": {
+              "description": "Pick a puzzle kind at random for each check (else the first one on).",
+              "type": "boolean"
+            },
+            "sensitivity": {
+              "$ref": "#/$defs/Sensitivity"
+            },
+            "work_bits": {
+              "description": "Work asked for on the work route, in bits (0: no work route). It rises\nwith pressure, never above 28.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "mode",
+            "sensitivity",
+            "cooldown_secs",
+            "pass_secs",
+            "pass_invoices",
+            "puzzles",
+            "random",
+            "work_bits",
+            "address_pool"
+          ],
+          "type": "object"
+        },
+        "Signals": {
+          "description": "The signals as last computed.",
+          "properties": {
+            "rate_raised": {
+              "type": "boolean"
+            },
+            "rate_ratio": {
+              "description": "Requests of the last 15 minutes, as an hourly rate, over the baseline.",
+              "format": "double",
+              "type": "number"
+            },
+            "unpaid_raised": {
+              "type": "boolean"
+            },
+            "unpaid_share": {
+              "description": "Share of recent invoices that received nothing (absent with too few).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "watch_raised": {
+              "type": "boolean"
+            },
+            "watched": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "rate_ratio",
+            "rate_raised",
+            "unpaid_raised",
+            "watched",
+            "watch_raised"
+          ],
+          "type": "object"
+        },
+        "State": {
+          "description": "Where the shield is.",
+          "oneOf": [
+            {
+              "const": "calm",
+              "description": "No checks.",
+              "type": "string"
+            },
+            {
+              "const": "challenging",
+              "description": "Every public invoice request without a pass is checked.",
+              "type": "string"
+            },
+            {
+              "const": "cooling",
+              "description": "Signals quiet; still checking until the cooldown has passed.",
+              "type": "string"
+            }
+          ]
+        },
+        "Status": {
+          "description": "The shield's state for `get_shield`.",
+          "properties": {
+            "baseline_per_hour": {
+              "description": "The usual verified requests an hour (at least the floor).",
+              "format": "double",
+              "type": "number"
+            },
+            "counts": {
+              "$ref": "#/$defs/Counts"
+            },
+            "detected": {
+              "$ref": "#/$defs/State",
+              "description": "The detected state, before any override or mode."
+            },
+            "hold": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Override"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An operator's hold, while it lasts."
+            },
+            "level": {
+              "description": "Escalation level: bits of work added to both routes.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "series": {
+              "description": "The last 6 hours, a point a minute (minutes with nothing left out).",
+              "items": {
+                "$ref": "#/$defs/Point"
+              },
+              "type": "array"
+            },
+            "signals": {
+              "$ref": "#/$defs/Signals"
+            },
+            "since": {
+              "description": "When the detected state began.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state": {
+              "$ref": "#/$defs/State",
+              "description": "The state in effect (an override or the mode decides it if set)."
+            }
+          },
+          "required": [
+            "state",
+            "detected",
+            "since",
+            "level",
+            "baseline_per_hour",
+            "signals",
+            "counts",
+            "series"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "defaults": {
+          "$ref": "#/$defs/ShieldSettings",
+          "description": "The environment's settings, which `reset` returns to."
+        },
+        "pool": {
+          "$ref": "#/$defs/PoolView"
+        },
+        "settings": {
+          "$ref": "#/$defs/ShieldSettings",
+          "description": "The settings in effect."
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        }
+      },
+      "required": [
+        "status",
+        "settings",
+        "defaults",
+        "pool"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "description": "Operators only: totals per status and chain backend health.",
     "inputSchema": {
       "properties": {},
@@ -4330,7 +4767,7 @@
       "properties": {
         "before": {
           "default": null,
-          "description": "Only invoices with a derivation index below this (pagination cursor).",
+          "description": "Pagination cursor: the `next_before` of the previous page.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -6009,6 +6446,431 @@
         "keys",
         "max_keys",
         "since"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Operators only: reuse a small pool of addresses, or stop. Reuse makes the shop's payments public to everyone who paid one of the addresses: who paid, how much and when can be linked, and a very late payment can be counted for the wrong invoice. Turning it on needs acknowledge: \"addresses-are-public\".",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "acknowledge": {
+          "default": null,
+          "description": "Must be exactly `addresses-are-public` to turn the pool on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Turn reuse on or off.",
+          "type": "boolean"
+        },
+        "size": {
+          "default": null,
+          "description": "Addresses in the pool, 5 to 1000 (default 20).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "name": "update_address_pool",
+    "outputSchema": {
+      "$defs": {
+        "Counts": {
+          "description": "What happened to checked requests since the shield last went up.",
+          "properties": {
+            "challenged": {
+              "description": "Challenges issued.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "passed_puzzle": {
+              "description": "Passed with a puzzle (and its work).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "passed_work": {
+              "description": "Passed with work alone.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "refused": {
+              "description": "Refused at the backstop (watched invoices or the daily cap).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "wrong": {
+              "description": "Wrong, spent or expired answers.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "challenged",
+            "passed_puzzle",
+            "passed_work",
+            "wrong",
+            "refused"
+          ],
+          "type": "object"
+        },
+        "Mode": {
+          "description": "When public invoice requests are checked.",
+          "oneOf": [
+            {
+              "const": "auto",
+              "description": "Only while spam is seen, and for the cooldown after it.",
+              "type": "string"
+            },
+            {
+              "const": "always",
+              "description": "Every public invoice request.",
+              "type": "string"
+            },
+            {
+              "const": "never",
+              "description": "Never: only the limits, which then refuse as they always did.",
+              "type": "string"
+            }
+          ]
+        },
+        "Override": {
+          "description": "An operator's override, until a time.",
+          "properties": {
+            "until": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "up": {
+              "description": "`true`: keep the shield up; `false`: keep it lowered.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "up",
+            "until"
+          ],
+          "type": "object"
+        },
+        "Point": {
+          "description": "One point of the series the dashboard draws: a minute, its verified\nrequests and its admitted invoices.",
+          "properties": {
+            "admitted": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "at": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "attempts": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "at",
+            "attempts",
+            "admitted"
+          ],
+          "type": "object"
+        },
+        "PoolView": {
+          "description": "The address pool: how big it may grow, and how it is now.",
+          "properties": {
+            "busy": {
+              "description": "Of those, the ones an invoice holds now.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "members": {
+              "description": "Addresses in the pool.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "retired": {
+              "description": "Addresses taken out of the pool for good (too long a history).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reused": {
+              "description": "Addresses that carry more than one invoice.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "size": {
+              "description": "Addresses the pool may hold (0: off, every invoice gets a new address).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "size",
+            "members",
+            "busy",
+            "retired",
+            "reused"
+          ],
+          "type": "object"
+        },
+        "PuzzleKind": {
+          "description": "A kind of puzzle people may be asked to solve.",
+          "enum": [
+            "characters",
+            "upright",
+            "odd",
+            "count"
+          ],
+          "type": "string"
+        },
+        "Sensitivity": {
+          "description": "How far above the shop's usual traffic counts as spam.",
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ],
+          "type": "string"
+        },
+        "ShieldSettings": {
+          "description": "Every shield setting.",
+          "properties": {
+            "address_pool": {
+              "description": "Addresses in the reuse pool (0: every invoice gets a new address).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cooldown_secs": {
+              "description": "Quiet seconds before the shield lowers itself.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mode": {
+              "$ref": "#/$defs/Mode"
+            },
+            "pass_invoices": {
+              "description": "How many invoices a pass covers, at most.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pass_secs": {
+              "description": "How long a passed check lets the same key create invoices unchecked (0: never).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "puzzles": {
+              "description": "The puzzles people may get (none: only the work route).",
+              "items": {
+                "$ref": "#/$defs/PuzzleKind"
+              },
+              "type": "array"
+            },
+            "random": {
+              "description": "Pick a puzzle kind at random for each check (else the first one on).",
+              "type": "boolean"
+            },
+            "sensitivity": {
+              "$ref": "#/$defs/Sensitivity"
+            },
+            "work_bits": {
+              "description": "Work asked for on the work route, in bits (0: no work route). It rises\nwith pressure, never above 28.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "mode",
+            "sensitivity",
+            "cooldown_secs",
+            "pass_secs",
+            "pass_invoices",
+            "puzzles",
+            "random",
+            "work_bits",
+            "address_pool"
+          ],
+          "type": "object"
+        },
+        "Signals": {
+          "description": "The signals as last computed.",
+          "properties": {
+            "rate_raised": {
+              "type": "boolean"
+            },
+            "rate_ratio": {
+              "description": "Requests of the last 15 minutes, as an hourly rate, over the baseline.",
+              "format": "double",
+              "type": "number"
+            },
+            "unpaid_raised": {
+              "type": "boolean"
+            },
+            "unpaid_share": {
+              "description": "Share of recent invoices that received nothing (absent with too few).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "watch_raised": {
+              "type": "boolean"
+            },
+            "watched": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "rate_ratio",
+            "rate_raised",
+            "unpaid_raised",
+            "watched",
+            "watch_raised"
+          ],
+          "type": "object"
+        },
+        "State": {
+          "description": "Where the shield is.",
+          "oneOf": [
+            {
+              "const": "calm",
+              "description": "No checks.",
+              "type": "string"
+            },
+            {
+              "const": "challenging",
+              "description": "Every public invoice request without a pass is checked.",
+              "type": "string"
+            },
+            {
+              "const": "cooling",
+              "description": "Signals quiet; still checking until the cooldown has passed.",
+              "type": "string"
+            }
+          ]
+        },
+        "Status": {
+          "description": "The shield's state for `get_shield`.",
+          "properties": {
+            "baseline_per_hour": {
+              "description": "The usual verified requests an hour (at least the floor).",
+              "format": "double",
+              "type": "number"
+            },
+            "counts": {
+              "$ref": "#/$defs/Counts"
+            },
+            "detected": {
+              "$ref": "#/$defs/State",
+              "description": "The detected state, before any override or mode."
+            },
+            "hold": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Override"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An operator's hold, while it lasts."
+            },
+            "level": {
+              "description": "Escalation level: bits of work added to both routes.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "series": {
+              "description": "The last 6 hours, a point a minute (minutes with nothing left out).",
+              "items": {
+                "$ref": "#/$defs/Point"
+              },
+              "type": "array"
+            },
+            "signals": {
+              "$ref": "#/$defs/Signals"
+            },
+            "since": {
+              "description": "When the detected state began.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state": {
+              "$ref": "#/$defs/State",
+              "description": "The state in effect (an override or the mode decides it if set)."
+            }
+          },
+          "required": [
+            "state",
+            "detected",
+            "since",
+            "level",
+            "baseline_per_hour",
+            "signals",
+            "counts",
+            "series"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "defaults": {
+          "$ref": "#/$defs/ShieldSettings",
+          "description": "The environment's settings, which `reset` returns to."
+        },
+        "pool": {
+          "$ref": "#/$defs/PoolView"
+        },
+        "settings": {
+          "$ref": "#/$defs/ShieldSettings",
+          "description": "The settings in effect."
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        }
+      },
+      "required": [
+        "status",
+        "settings",
+        "defaults",
+        "pool"
       ],
       "type": "object"
     }
@@ -8077,6 +8939,576 @@
         "operators",
         "restart_pending",
         "warnings"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Operators only: change the spam shield's settings, hold it up or lowered for a while, or reset it.",
+    "inputSchema": {
+      "$defs": {
+        "Hold": {
+          "additionalProperties": false,
+          "description": "Hold the shield up or lowered for a while.",
+          "properties": {
+            "for_secs": {
+              "description": "For how long, 1 to 86400 seconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "up": {
+              "description": "`true`: keep it up; `false`: keep it lowered.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "up",
+            "for_secs"
+          ],
+          "type": "object"
+        },
+        "Mode": {
+          "description": "When public invoice requests are checked.",
+          "oneOf": [
+            {
+              "const": "auto",
+              "description": "Only while spam is seen, and for the cooldown after it.",
+              "type": "string"
+            },
+            {
+              "const": "always",
+              "description": "Every public invoice request.",
+              "type": "string"
+            },
+            {
+              "const": "never",
+              "description": "Never: only the limits, which then refuse as they always did.",
+              "type": "string"
+            }
+          ]
+        },
+        "PuzzleKind": {
+          "description": "A kind of puzzle people may be asked to solve.",
+          "enum": [
+            "characters",
+            "upright",
+            "odd",
+            "count"
+          ],
+          "type": "string"
+        },
+        "Sensitivity": {
+          "description": "How far above the shop's usual traffic counts as spam.",
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ],
+          "type": "string"
+        },
+        "ShieldPatch": {
+          "additionalProperties": false,
+          "description": "A change to the shield settings (`update_shield`). The address pool is\nnot here: it has its own tool, which asks for the acknowledgement.",
+          "properties": {
+            "cooldown_secs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Mode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pass_invoices": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "pass_secs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "puzzles": {
+              "items": {
+                "$ref": "#/$defs/PuzzleKind"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "random": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "sensitivity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Sensitivity"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "work_bits": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "hold": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Hold"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Hold the shield up or lowered for a while (replaces any hold)."
+        },
+        "release_hold": {
+          "default": false,
+          "description": "End a hold now.",
+          "type": "boolean"
+        },
+        "reset": {
+          "default": false,
+          "description": "Forget the stored changes and use the environment's settings (the pool keeps its size).",
+          "type": "boolean"
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShieldPatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Settings to change."
+        }
+      },
+      "type": "object"
+    },
+    "name": "update_shield",
+    "outputSchema": {
+      "$defs": {
+        "Counts": {
+          "description": "What happened to checked requests since the shield last went up.",
+          "properties": {
+            "challenged": {
+              "description": "Challenges issued.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "passed_puzzle": {
+              "description": "Passed with a puzzle (and its work).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "passed_work": {
+              "description": "Passed with work alone.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "refused": {
+              "description": "Refused at the backstop (watched invoices or the daily cap).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "wrong": {
+              "description": "Wrong, spent or expired answers.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "challenged",
+            "passed_puzzle",
+            "passed_work",
+            "wrong",
+            "refused"
+          ],
+          "type": "object"
+        },
+        "Mode": {
+          "description": "When public invoice requests are checked.",
+          "oneOf": [
+            {
+              "const": "auto",
+              "description": "Only while spam is seen, and for the cooldown after it.",
+              "type": "string"
+            },
+            {
+              "const": "always",
+              "description": "Every public invoice request.",
+              "type": "string"
+            },
+            {
+              "const": "never",
+              "description": "Never: only the limits, which then refuse as they always did.",
+              "type": "string"
+            }
+          ]
+        },
+        "Override": {
+          "description": "An operator's override, until a time.",
+          "properties": {
+            "until": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "up": {
+              "description": "`true`: keep the shield up; `false`: keep it lowered.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "up",
+            "until"
+          ],
+          "type": "object"
+        },
+        "Point": {
+          "description": "One point of the series the dashboard draws: a minute, its verified\nrequests and its admitted invoices.",
+          "properties": {
+            "admitted": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "at": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "attempts": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "at",
+            "attempts",
+            "admitted"
+          ],
+          "type": "object"
+        },
+        "PoolView": {
+          "description": "The address pool: how big it may grow, and how it is now.",
+          "properties": {
+            "busy": {
+              "description": "Of those, the ones an invoice holds now.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "members": {
+              "description": "Addresses in the pool.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "retired": {
+              "description": "Addresses taken out of the pool for good (too long a history).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reused": {
+              "description": "Addresses that carry more than one invoice.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "size": {
+              "description": "Addresses the pool may hold (0: off, every invoice gets a new address).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "size",
+            "members",
+            "busy",
+            "retired",
+            "reused"
+          ],
+          "type": "object"
+        },
+        "PuzzleKind": {
+          "description": "A kind of puzzle people may be asked to solve.",
+          "enum": [
+            "characters",
+            "upright",
+            "odd",
+            "count"
+          ],
+          "type": "string"
+        },
+        "Sensitivity": {
+          "description": "How far above the shop's usual traffic counts as spam.",
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ],
+          "type": "string"
+        },
+        "ShieldSettings": {
+          "description": "Every shield setting.",
+          "properties": {
+            "address_pool": {
+              "description": "Addresses in the reuse pool (0: every invoice gets a new address).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cooldown_secs": {
+              "description": "Quiet seconds before the shield lowers itself.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mode": {
+              "$ref": "#/$defs/Mode"
+            },
+            "pass_invoices": {
+              "description": "How many invoices a pass covers, at most.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pass_secs": {
+              "description": "How long a passed check lets the same key create invoices unchecked (0: never).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "puzzles": {
+              "description": "The puzzles people may get (none: only the work route).",
+              "items": {
+                "$ref": "#/$defs/PuzzleKind"
+              },
+              "type": "array"
+            },
+            "random": {
+              "description": "Pick a puzzle kind at random for each check (else the first one on).",
+              "type": "boolean"
+            },
+            "sensitivity": {
+              "$ref": "#/$defs/Sensitivity"
+            },
+            "work_bits": {
+              "description": "Work asked for on the work route, in bits (0: no work route). It rises\nwith pressure, never above 28.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "mode",
+            "sensitivity",
+            "cooldown_secs",
+            "pass_secs",
+            "pass_invoices",
+            "puzzles",
+            "random",
+            "work_bits",
+            "address_pool"
+          ],
+          "type": "object"
+        },
+        "Signals": {
+          "description": "The signals as last computed.",
+          "properties": {
+            "rate_raised": {
+              "type": "boolean"
+            },
+            "rate_ratio": {
+              "description": "Requests of the last 15 minutes, as an hourly rate, over the baseline.",
+              "format": "double",
+              "type": "number"
+            },
+            "unpaid_raised": {
+              "type": "boolean"
+            },
+            "unpaid_share": {
+              "description": "Share of recent invoices that received nothing (absent with too few).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "watch_raised": {
+              "type": "boolean"
+            },
+            "watched": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "rate_ratio",
+            "rate_raised",
+            "unpaid_raised",
+            "watched",
+            "watch_raised"
+          ],
+          "type": "object"
+        },
+        "State": {
+          "description": "Where the shield is.",
+          "oneOf": [
+            {
+              "const": "calm",
+              "description": "No checks.",
+              "type": "string"
+            },
+            {
+              "const": "challenging",
+              "description": "Every public invoice request without a pass is checked.",
+              "type": "string"
+            },
+            {
+              "const": "cooling",
+              "description": "Signals quiet; still checking until the cooldown has passed.",
+              "type": "string"
+            }
+          ]
+        },
+        "Status": {
+          "description": "The shield's state for `get_shield`.",
+          "properties": {
+            "baseline_per_hour": {
+              "description": "The usual verified requests an hour (at least the floor).",
+              "format": "double",
+              "type": "number"
+            },
+            "counts": {
+              "$ref": "#/$defs/Counts"
+            },
+            "detected": {
+              "$ref": "#/$defs/State",
+              "description": "The detected state, before any override or mode."
+            },
+            "hold": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Override"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An operator's hold, while it lasts."
+            },
+            "level": {
+              "description": "Escalation level: bits of work added to both routes.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "series": {
+              "description": "The last 6 hours, a point a minute (minutes with nothing left out).",
+              "items": {
+                "$ref": "#/$defs/Point"
+              },
+              "type": "array"
+            },
+            "signals": {
+              "$ref": "#/$defs/Signals"
+            },
+            "since": {
+              "description": "When the detected state began.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state": {
+              "$ref": "#/$defs/State",
+              "description": "The state in effect (an override or the mode decides it if set)."
+            }
+          },
+          "required": [
+            "state",
+            "detected",
+            "since",
+            "level",
+            "baseline_per_hour",
+            "signals",
+            "counts",
+            "series"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "defaults": {
+          "$ref": "#/$defs/ShieldSettings",
+          "description": "The environment's settings, which `reset` returns to."
+        },
+        "pool": {
+          "$ref": "#/$defs/PoolView"
+        },
+        "settings": {
+          "$ref": "#/$defs/ShieldSettings",
+          "description": "The settings in effect."
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        }
+      },
+      "required": [
+        "status",
+        "settings",
+        "defaults",
+        "pool"
       ],
       "type": "object"
     }

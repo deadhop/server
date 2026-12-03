@@ -28,6 +28,7 @@ use crate::manage::{
 use crate::service::{
     CreateInvoiceParams, GetInvoiceParams, Info, Invoice, InvoiceList, ListInvoicesParams, Service, Stats,
 };
+use crate::shieldtools::{ShieldView, UpdateAddressPoolParams, UpdateShieldParams};
 
 // Reading the requester lives in the ContextVM crate and keeps its old path.
 pub use deadhop_cvm::caller::caller_from;
@@ -48,7 +49,11 @@ pub fn rpc_error(e: Error) -> ErrorData {
             -32603
         }
     };
-    ErrorData::new(ErrorCode(code), e.public_message(), Some(json!({ "code": e.code() })))
+    let data = match &e {
+        Error::Challenge(c) => json!({ "code": e.code(), "challenge": c }),
+        _ => json!({ "code": e.code() }),
+    };
+    ErrorData::new(ErrorCode(code), e.public_message(), Some(data))
 }
 
 /// The MCP server exposed over ContextVM on one key. What the key may do is
@@ -374,6 +379,44 @@ impl PayServer {
     ) -> Result<Json<NetworkView>, ErrorData> {
         let c = caller_from(&ctx.extensions);
         self.svc.update_network(&c, p).map(Json).map_err(rpc_error)
+    }
+
+    #[tool(
+        name = "get_shield",
+        description = "Operators only: the spam shield (state, signals, counts), its settings and the address pool."
+    )]
+    async fn tool_get_shield(&self, ctx: RequestContext<RoleServer>) -> Result<Json<ShieldView>, ErrorData> {
+        let c = caller_from(&ctx.extensions);
+        self.svc.get_shield(&c).map(Json).map_err(rpc_error)
+    }
+
+    #[tool(
+        name = "update_shield",
+        description = "Operators only: change the spam shield's settings, hold it up or lowered for a while, or reset it."
+    )]
+    async fn tool_update_shield(
+        &self,
+        Parameters(p): Parameters<UpdateShieldParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<ShieldView>, ErrorData> {
+        let c = caller_from(&ctx.extensions);
+        self.svc.update_shield(&c, p).map(Json).map_err(rpc_error)
+    }
+
+    #[tool(
+        name = "update_address_pool",
+        description = "Operators only: reuse a small pool of addresses, or stop. Reuse makes the shop's payments \
+                       public to everyone who paid one of the addresses: who paid, how much and when can be linked, \
+                       and a very late payment can be counted for the wrong invoice. Turning it on needs \
+                       acknowledge: \"addresses-are-public\"."
+    )]
+    async fn tool_update_address_pool(
+        &self,
+        Parameters(p): Parameters<UpdateAddressPoolParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<ShieldView>, ErrorData> {
+        let c = caller_from(&ctx.extensions);
+        self.svc.update_address_pool(&c, p).map(Json).map_err(rpc_error)
     }
 
     #[tool(name = "get_audit_log", description = "Operators only: recent operator actions.")]

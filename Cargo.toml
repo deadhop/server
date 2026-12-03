@@ -1,6 +1,6 @@
 [package]
 name = "deadhop"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.88"
 description = "Lean on-chain bitcoin payment service reachable only over ContextVM (MCP over Nostr)"
@@ -46,6 +46,13 @@ deadhop-electrum = { path = "crates/electrum" }
 # ContextVM plumbing: the local handshake, the caller, the event kind.
 deadhop-cvm = { path = "crates/cvm" }
 
+[features]
+# Test-only: write each puzzle's answer to `<data dir>/e2e-last-answer`, so the
+# browser end-to-end tests can pass a puzzle. Off unless asked for: the
+# Dockerfile and the release workflow never enable it, and a binary built
+# with it says so loudly when it starts.
+e2e-answers = []
+
 [dev-dependencies]
 # The stand-in proxies, for tests only.
 deadhop-net = { path = "crates/net", features = ["test-support"] }
@@ -55,7 +62,13 @@ deadhop-netengine = { path = "crates/netengine", features = ["test-support"] }
 nostr-relay-builder = "0.44"
 rmcp = { version = "1.8", features = ["server", "client", "macros", "transport-worker"] }
 tempfile = "3"
+# Behaviour scenarios (tests/features), run by tests/bdd.rs.
+cucumber = "0.23"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[[test]]
+name = "bdd"
+harness = false
 
 [profile.release]
 opt-level = 3

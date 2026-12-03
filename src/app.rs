@@ -729,6 +729,12 @@ impl App {
         db.bind_account(&wallet.account_id())?;
         let svc = Service::new(cfg.clone(), db, wallet, chain, system_clock(), pubkey.clone());
         let svc = Arc::new(svc?);
+        #[cfg(feature = "e2e-answers")]
+        tracing::warn!(
+            "TEST BUILD: e2e-answers is compiled in; every puzzle's answer is written to the data directory"
+        );
+        let shield_key = crate::challenge::ShieldKey::load_or_create(&cfg.data_dir.join(crate::challenge::KEY_FILE));
+        svc.set_shield_key(shield_key?);
         ids.iter().for_each(|i| svc.set_key_pubkey(&i.def.id, &i.pubkey()));
         let warnings = svc
             .settings()
@@ -1464,6 +1470,7 @@ mod tests {
                 "get_privacy_audit",
                 "get_relay_history",
                 "get_settings",
+                "get_shield",
                 "get_stats",
                 "list_backups",
                 "list_invoice_keys",
@@ -1472,9 +1479,11 @@ mod tests {
                 "reset_settings",
                 "resolve_i2p_name",
                 "restore_invoice_key",
+                "update_address_pool",
                 "update_invoice_key",
                 "update_network",
                 "update_settings",
+                "update_shield",
                 "wipe_database"
             ]
         );
@@ -1493,6 +1502,22 @@ mod tests {
             ),
             (json!(true), json!("regtest"), json!(8))
         );
+
+        // The spam shield's tools, over the wire.
+        let shield = call(&admin, "get_shield", json!({})).await.unwrap();
+        assert_eq!(
+            (shield["status"]["state"].clone(), shield["pool"]["size"].clone()),
+            (json!("calm"), json!(0))
+        );
+        let held = call(&admin, "update_shield", json!({"hold": {"up": true, "for_secs": 60}}))
+            .await
+            .unwrap();
+        assert_eq!(held["status"]["state"], "challenging");
+        call(&admin, "update_shield", json!({"release_hold": true}))
+            .await
+            .unwrap();
+        let refused = call(&admin, "update_address_pool", json!({"enabled": true})).await;
+        assert!(refused.is_err(), "the pool needs the acknowledgement");
 
         let inv = call(
             &admin,
