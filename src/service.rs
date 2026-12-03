@@ -8,6 +8,7 @@ use nostr_sdk::Event;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
+use crate::challenge::{ChallengeAnswer, Passes, ShieldKey, Token};
 use crate::config::{Config, MAX_MONEY_SAT};
 use crate::db::{Db, InvoiceRow, NewInvoice, Status};
 use crate::electrum::{Chain, Payment, ScriptOutcome};
@@ -15,6 +16,8 @@ use crate::error::{Error, Result};
 use crate::pow::PowGuard;
 use crate::ratelimit::RateLimiter;
 use crate::settings::{Settings, SettingsPatch};
+use crate::shield::{Inputs, Outcome, Shield};
+use crate::shieldsettings::{Mode, ShieldPatch, ShieldSettings};
 use crate::wallet::{bip21, Wallet};
 
 /// Longest accepted memo, in characters.
@@ -39,6 +42,13 @@ const SHAPE_GROUPS: &str = "groups";
 pub(crate) const META_PAUSED: &str = "paused";
 pub(crate) const META_ONLINE_SINCE: &str = "online_since";
 pub(crate) const META_LAST_BACKUP: &str = "last_backup_at";
+/// Stored shield setting overrides (a [`ShieldPatch`]).
+pub(crate) const META_SHIELD_SETTINGS: &str = "shield_settings";
+/// The shield's state, kept across restarts (a [`crate::shield::Saved`]).
+pub(crate) const META_SHIELD_STATE: &str = "shield_state";
+/// A pool address with this many payments is retired: its history would
+/// soon be too long to watch (the backend refuses more than 200 entries).
+pub const POOL_MAX_PAYMENTS: usize = 100;
 
 /// Source of the current unix time (injectable for tests).
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -73,6 +83,15 @@ pub struct CreateInvoiceParams {
     /// that key may be named.
     #[serde(default)]
     pub key: Option<String>,
+    /// The answer to a check. While the service sees spam, a request without
+    /// a pass gets the error `capacity` with `data.challenge` instead of an
+    /// invoice. Send the same request again with `challenge`: either the work
+    /// route (`token` and `nonce`, where SHA-256 of the decoded token bytes
+    /// followed by the nonce as 8 big-endian bytes has `work_bits` leading zero
+    /// bits), or the puzzle route (also `answer`, with the puzzle's own
+    /// `work_bits`). Passing gives this key a short pass.
+    #[serde(default)]
+    pub challenge: Option<ChallengeAnswer>,
 }
 
 /// Arguments of `get_invoice`.
@@ -90,7 +109,7 @@ pub struct ListInvoicesParams {
     /// Only invoices in this state.
     #[serde(default)]
     pub status: Option<Status>,
-    /// Only invoices with a derivation index below this (pagination cursor).
+    /// Pagination cursor: the `next_before` of the previous page.
     #[serde(default)]
     pub before: Option<u32>,
     /// Page size, 1 to 200 (default 50).
@@ -242,6 +261,14 @@ pub struct Service {
     /// relay and proxy checks. Its state is reached through the service
     /// (see the `Deref` below), so `svc.pool` and the like keep working.
     pub(crate) net: crate::netruntime::NetworkRuntime,
+    /// Spam detection.
+    pub(crate) shield: Mutex<Shield>,
+    /// Shield and pool settings: the environment's plus stored overrides.
+    shield_settings: RwLock<ShieldSettings>,
+    /// The secret challenges are signed with (random until the app loads the file).
+    shield_key: RwLock<ShieldKey>,
+    /// Keys that passed a check recently.
+    passes: Mutex<Passes>,
 }
 
 impl std::ops::Deref for Service {
@@ -405,7 +432,31 @@ impl Service {
             tracing::warn!("{why}");
         }
         let paused = db.meta_get(META_PAUSED)?.is_some();
+        let shield_settings = match db.meta_get(META_SHIELD_SETTINGS)? {
+            None => cfg.shield.clone(),
+            Some(json) => {
+                let merged = serde_json::from_str::<ShieldPatch>(&json)
+                    .map_err(|e| e.to_string())
+                    .map(|p| p.apply(&cfg.shield))
+                    .and_then(|m| m.validate().map(|()| m).map_err(|e| e.to_string()));
+                merged.unwrap_or_else(|why| {
+                    tracing::warn!("saved shield settings were not applied: {why}");
+                    cfg.shield.clone()
+                })
+            }
+        };
+        let shield = match db
+            .meta_get(META_SHIELD_STATE)?
+            .and_then(|j| serde_json::from_str::<crate::shield::Saved>(&j).ok())
+        {
+            Some(saved) => Shield::restore(saved, now),
+            None => Shield::new(now),
+        };
         let svc = Service {
+            shield: Mutex::new(shield),
+            shield_settings: RwLock::new(shield_settings),
+            shield_key: RwLock::new(ShieldKey::generate()),
+            passes: Mutex::new(Passes::default()),
             pow: PowGuard::new(
                 settings.pow_bits,
                 settings.pow_window_secs,
@@ -456,6 +507,68 @@ impl Service {
         self.request_limiter
             .set_limits(s.rate_requests_per_min, s.rate_requests_per_key_per_min);
         *self.settings.write().unwrap_or_else(std::sync::PoisonError::into_inner) = s;
+    }
+
+    /// The shield and pool settings in effect.
+    pub fn shield_settings(&self) -> ShieldSettings {
+        self.shield_settings
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Make `s` the shield settings in effect (already validated).
+    pub(crate) fn apply_shield_settings(&self, s: ShieldSettings) {
+        *self
+            .shield_settings
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = s;
+    }
+
+    /// Use the shield key from the data directory (the app calls this once at start).
+    pub fn set_shield_key(&self, key: ShieldKey) {
+        *self
+            .shield_key
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = key;
+    }
+
+    fn shield_key(&self) -> ShieldKey {
+        self.shield_key
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn lock_shield(&self) -> std::sync::MutexGuard<'_, Shield> {
+        self.shield.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn lock_passes(&self) -> std::sync::MutexGuard<'_, Passes> {
+        self.passes.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Recompute the shield from the database's view, and save it when it moved.
+    pub fn shield_tick(&self) -> Result<()> {
+        let now = (self.clock)();
+        let s = self.settings().clone();
+        let sh = self.shield_settings();
+        let (recent, unpaid) = self
+            .db
+            .unpaid_between(now.saturating_sub(75 * 60), now.saturating_sub(15 * 60))?;
+        let inputs = Inputs {
+            recent,
+            unpaid,
+            watched: self.db.count_watched(now.saturating_sub(s.late_grace_secs))?,
+            max_watched: s.max_open_invoices,
+        };
+        let mut shield = self.lock_shield();
+        if shield.tick(now, inputs, sh.sensitivity, sh.cooldown_secs) {
+            let json = serde_json::to_string(&shield.saved()).expect("shield state always serializes");
+            drop(shield);
+            self.db.meta_set(META_SHIELD_STATE, Some(&json))?;
+        }
+        Ok(())
     }
 
     /// Seconds between chain polls.
@@ -721,32 +834,41 @@ impl Service {
             )));
         }
 
-        if !admin {
-            if !self.presented(&key).1 {
-                return Err(Error::Unauthorized);
-            }
-            // Open invoices cost polling; invoices per day cost address indices
-            // (a wallet only looks a limited gap ahead of its last used one).
-            if self.db.count_open()? >= s.max_open_invoices
-                || self.db.count_created_since(now.saturating_sub(DAY_SECS))? >= s.max_invoices_per_day
-            {
-                return Err(Error::Capacity);
-            }
-            if !self.create_limiter.would_allow(pubkey, now) {
-                return Err(Error::RateLimited);
-            }
-        }
         let event = caller
             .event
             .as_ref()
             .ok_or_else(|| Error::Pow("request event unavailable".into()))?;
-        self.accept_request(event, pubkey, now, admin)?;
+        let shield = self.shield_settings();
+        if admin {
+            self.accept_request(event, pubkey, now, admin)?;
+        } else {
+            if !self.presented(&key).1 {
+                return Err(Error::Unauthorized);
+            }
+            // The backstop: watched invoices cost polling; invoices per day
+            // cost address indices (a wallet looks a limited gap ahead).
+            if self.db.count_watched(now.saturating_sub(s.late_grace_secs))? >= s.max_open_invoices
+                || self.db.count_created_since(now.saturating_sub(DAY_SECS))? >= s.max_invoices_per_day
+            {
+                self.lock_shield().count(Outcome::Refused);
+                return Err(Error::Capacity);
+            }
+            if shield.mode == Mode::Never {
+                // Only the limits, which refuse as they always did.
+                if !self.create_limiter.would_allow(pubkey, now) {
+                    return Err(Error::RateLimited);
+                }
+                self.accept_request(event, pubkey, now, admin)?;
+            } else {
+                self.admit_checked(event, pubkey, now, p.challenge.as_ref(), &shield, s.pow_bits)?;
+            }
+        }
 
         let mut raw = [0u8; 16];
         // Without OS randomness invoice ids would be guessable; never continue.
         getrandom::getrandom(&mut raw).expect("operating system randomness is available");
         let id = hex::encode(raw);
-        let row = self.db.insert(
+        let row = self.db.insert_pooled(
             &NewInvoice {
                 id: &id,
                 amount_sat: p.amount_sat,
@@ -757,8 +879,152 @@ impl Service {
                 key: &key,
             },
             &|index| Ok(self.wallet.address(index)?.to_string()),
+            shield.address_pool,
         )?;
         Ok(self.view(row))
+    }
+
+    /// Admit a public request while the shield may check it. The event is
+    /// verified first, so every check issued costs valid work. Unchecked, it
+    /// spends the creation budget; past that budget, while the shield is up,
+    /// or always in mode `always`, it needs a pass or a passed check. A
+    /// request that gets a challenge uses its event up.
+    fn admit_checked(
+        &self,
+        event: &Event,
+        pubkey: &str,
+        now: u64,
+        answer: Option<&ChallengeAnswer>,
+        shield: &ShieldSettings,
+        pow_bits: u8,
+    ) -> Result<()> {
+        self.pow.verify(event, pubkey, now, false)?;
+        let up = {
+            let mut sh = self.lock_shield();
+            sh.attempt(now);
+            sh.up(now, shield.mode)
+        };
+        let free = !up && self.create_limiter.allow(pubkey, now);
+        if !free && !self.lock_passes().take(pubkey, now) {
+            match answer.map(|a| self.check_answer(a, pubkey, now)) {
+                Some(Ok(passed)) => {
+                    self.lock_shield().count(passed);
+                    if shield.pass_secs > 0 {
+                        self.lock_passes()
+                            .grant(pubkey, now + shield.pass_secs, shield.pass_invoices - 1);
+                    }
+                }
+                other => {
+                    let retry = other.is_some();
+                    self.pow.remember(event, now)?;
+                    self.remember_event(event, now)?;
+                    let challenge = self.issue_challenge(pubkey, now, retry, shield, pow_bits);
+                    let mut sh = self.lock_shield();
+                    if retry {
+                        sh.count(Outcome::Wrong);
+                    }
+                    sh.count(Outcome::Challenged);
+                    return Err(Error::Challenge(Box::new(challenge)));
+                }
+            }
+        }
+        if !free {
+            self.lock_shield().admitted(now);
+        }
+        self.pow.remember(event, now)?;
+        self.remember_event(event, now)
+    }
+
+    /// Check an answer to a challenge, spending its token whatever the
+    /// result. `Ok` names the route that passed.
+    fn check_answer(&self, a: &ChallengeAnswer, pubkey: &str, now: u64) -> std::result::Result<Outcome, ()> {
+        use crate::challenge::{parse_nonce, work_ok};
+        let key = self.shield_key();
+        let t = Token::decode(&a.token, &key).ok_or(())?;
+        if hex::encode(t.pubkey) != pubkey || t.expires_at < now {
+            return Err(());
+        }
+        let spent = format!("challenge:{}", hex::encode(t.id));
+        if !self
+            .db
+            .remember_request(&spent, t.expires_at + 60, now)
+            .map_err(|_| ())?
+        {
+            return Err(());
+        }
+        let nonce = parse_nonce(&a.nonce).ok_or(())?;
+        match &a.answer {
+            None if t.work_bits > 0 && work_ok(&a.token, nonce, t.work_bits) => Ok(Outcome::PassedWork),
+            None => Err(()),
+            Some(answer) => {
+                let kind = crate::puzzle::Kind::from_code(t.puzzle).ok_or(())?;
+                let answer = crate::puzzle::normalise(kind, answer).ok_or(())?;
+                let right = key.answer_tag(&t.id, &answer) == t.answer_tag;
+                if right && work_ok(&a.token, nonce, t.puzzle_bits) {
+                    Ok(Outcome::PassedPuzzle)
+                } else {
+                    Err(())
+                }
+            }
+        }
+    }
+
+    /// A new challenge for `pubkey`: the work route at the current level,
+    /// and a puzzle of a kind the operator left on.
+    fn issue_challenge(
+        &self,
+        pubkey: &str,
+        now: u64,
+        retry: bool,
+        shield: &ShieldSettings,
+        pow_bits: u8,
+    ) -> crate::challenge::Challenge {
+        use crate::challenge::{puzzle_bits, work_bits, Challenge, PuzzleView, TOKEN_LIFE_SECS};
+        let key = self.shield_key();
+        let level = self.lock_shield().level(now, shield.mode);
+        let work = work_bits(shield.work_bits, level);
+        let mut id = [0u8; 16];
+        getrandom::getrandom(&mut id).expect("operating system randomness is available");
+        let kind = match shield.puzzles.len() {
+            0 => None,
+            n if shield.random => Some(shield.puzzles[usize::from(id[0]) % n]),
+            _ => Some(shield.puzzles[0]),
+        };
+        let (code, bits, tag, view) = match kind {
+            None => (0, 0, [0u8; 16], None),
+            Some(k) => {
+                let k = k.kind();
+                let pz = crate::puzzle::generate(k, key.puzzle_seed(&id));
+                #[cfg(feature = "e2e-answers")]
+                let _ = std::fs::write(self.cfg.data_dir.join("e2e-last-answer"), &pz.answer);
+                let bits = puzzle_bits(shield.work_bits, level, k.entropy_bits(), pow_bits);
+                let tag = key.answer_tag(&id, &pz.answer);
+                (k.code(), bits, tag, Some(PuzzleView::of(&pz, bits)))
+            }
+        };
+        let expires_at = now + TOKEN_LIFE_SECS;
+        let token = Token {
+            id,
+            pubkey: hex::decode(pubkey)
+                .ok()
+                .and_then(|b| <[u8; 32]>::try_from(b).ok())
+                .unwrap_or_default(),
+            expires_at,
+            work_bits: work,
+            puzzle: code,
+            puzzle_bits: bits,
+            answer_tag: tag,
+        };
+        Challenge {
+            v: 1,
+            token: token.encode(&key),
+            expires_at,
+            work_bits: (work > 0).then_some(work),
+            pass_secs: shield.pass_secs,
+            pass_invoices: shield.pass_invoices,
+            retry,
+            puzzle: view,
+        }
     }
 
     /// Accept `event` as the one-time carrier of a state-changing request.
@@ -808,7 +1074,7 @@ impl Service {
         }
         let rows = self.db.list_keyed(p.status, p.before, limit, p.key.as_deref())?;
         let next_before = if rows.len() as u32 == limit {
-            rows.last().map(|r| r.index)
+            rows.last().map(|r| r.seq)
         } else {
             None
         };
@@ -854,7 +1120,15 @@ impl Service {
     /// others from being evaluated: whatever cannot be read keeps its last
     /// known amounts, and expiry is applied regardless.
     pub async fn poll_once(&self) -> Result<usize> {
-        let report = self.poll_inner().await;
+        if let Err(e) = self.shield_tick() {
+            tracing::warn!(error = %e, "could not update the spam shield");
+        }
+        let mut report = self.poll_inner().await;
+        if report.failure.is_none() {
+            if let Err(e) = self.release_pool().await {
+                report.failure = Some(e);
+            }
+        }
         let mut h = self
             .chain_state
             .lock()
@@ -893,6 +1167,33 @@ impl Service {
         if let Err(e) = write() {
             tracing::warn!(error = %e, path = %path.display(), "could not publish the address index");
         }
+    }
+
+    /// Free the pool addresses whose invoices are over and past the grace,
+    /// recording their history first; retire any with too long a history, or
+    /// one the backend cannot read. Nothing is freed on a failed lookup.
+    async fn release_pool(&self) -> Result<()> {
+        let now = (self.clock)();
+        let rows = self
+            .db
+            .pool_releasable(now.saturating_sub(self.settings().late_grace_secs))?;
+        for chunk in rows.chunks(POLL_CHUNK) {
+            let scripts = chunk
+                .iter()
+                .map(|(_, address)| self.wallet.script_for(address))
+                .collect::<deadhop_common::error::Result<Vec<_>>>()?;
+            let snap = self.chain.snapshot(&scripts).await?;
+            for ((idx, _), outcome) in chunk.iter().zip(&snap.payments) {
+                match outcome {
+                    Ok(payments) if payments.len() < POOL_MAX_PAYMENTS => {
+                        let seen: Vec<String> = payments.iter().map(|p| p.txid.clone()).collect();
+                        self.db.pool_release(*idx, &seen)?;
+                    }
+                    _ => self.db.pool_retire(*idx)?,
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Ask the chain about one chunk of invoices.
@@ -955,7 +1256,15 @@ impl Service {
                     Some((tip, outcomes)) => {
                         report.tip = Some(*tip);
                         match &outcomes[i] {
-                            Ok(payments) => tally(payments, *tip, min_confirmations),
+                            Ok(payments) => {
+                                // On a pooled address, earlier invoices' payments never count.
+                                let own: Vec<Payment> = payments
+                                    .iter()
+                                    .filter(|p| !inv.prior_txids.contains(&p.txid))
+                                    .cloned()
+                                    .collect();
+                                tally(&own, *tip, min_confirmations)
+                            }
                             Err(why) => {
                                 report.watch_errors += 1;
                                 tracing::warn!(index = inv.index, %why, "cannot read payments for an invoice; it needs a look");
@@ -1066,6 +1375,7 @@ pub(crate) mod tests {
             memo: None,
             expiry_secs: None,
             key: None,
+            challenge: None,
         }
     }
 
@@ -1116,19 +1426,23 @@ pub(crate) mod tests {
             Payment {
                 value_sat: 10,
                 height: Some(100),
+                txid: String::new(),
             },
             Payment {
                 value_sat: 20,
                 height: Some(99),
+                txid: String::new(),
             },
             Payment {
                 value_sat: 40,
                 height: None,
+                txid: String::new(),
             },
             // A height above the tip is a lie or a race; never counted as confirmed.
             Payment {
                 value_sat: 80,
                 height: Some(101),
+                txid: String::new(),
             },
         ];
         assert_eq!(tally(&pays, 100, 1), (150, 30));
@@ -1139,10 +1453,12 @@ pub(crate) mod tests {
             Payment {
                 value_sat: u64::MAX,
                 height: Some(1),
+                txid: String::new(),
             },
             Payment {
                 value_sat: 5,
                 height: Some(1),
+                txid: String::new(),
             },
         ];
         assert_eq!(tally(&huge, 100, 1), (MAX_MONEY_SAT, MAX_MONEY_SAT));
@@ -1203,6 +1519,7 @@ pub(crate) mod tests {
             memo: Some("order 7".into()),
             expiry_secs: Some(7_200),
             key: None,
+            challenge: None,
         };
         let inv = r.svc.create_invoice(&r.admin(), p).unwrap();
         assert_eq!(inv.id.len(), 32);
@@ -1324,7 +1641,12 @@ pub(crate) mod tests {
             "unauthorized"
         );
 
-        let r = rig(|c| c.rate_per_key_per_min = 2).await;
+        // Mode never: the limits refuse, as before the shield.
+        let r = rig(|c| {
+            c.rate_per_key_per_min = 2;
+            c.shield.mode = Mode::Never;
+        })
+        .await;
         // No event (e.g. reassembled oversized request).
         let bare = Caller {
             pubkey: Some(keys.public_key().to_hex()),
@@ -1368,7 +1690,11 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn creation_budget_is_enforced_at_commit_time() {
-        let r = rig(|c| c.rate_global_per_min = 1).await;
+        let r = rig(|c| {
+            c.rate_global_per_min = 1;
+            c.shield.mode = Mode::Never;
+        })
+        .await;
         let (a, b) = (Keys::generate(), Keys::generate());
         r.svc.create_invoice(&public(&a, 4, T0), params(5_000)).unwrap();
         // Refused by the cheap pre-check ...
@@ -1405,7 +1731,13 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn open_and_daily_caps_apply_to_the_public_only() {
-        let r = rig(|c| c.max_open_invoices = 1).await;
+        // Watched invoices count until the late-payment grace ends (none here).
+        let r = rig(|c| {
+            c.max_open_invoices = 1;
+            c.late_grace_secs = 0;
+            c.shield.mode = Mode::Never;
+        })
+        .await;
         let keys = Keys::generate();
         r.svc.create_invoice(&public(&keys, 4, T0), params(5_000)).unwrap();
         assert_eq!(
@@ -1421,7 +1753,11 @@ pub(crate) mod tests {
             .unwrap();
 
         // The daily cap bounds how many address indices can be used up, however short-lived the invoices.
-        let r = rig(|c| c.max_invoices_per_day = 2).await;
+        let r = rig(|c| {
+            c.max_invoices_per_day = 2;
+            c.shield.mode = Mode::Never;
+        })
+        .await;
         r.svc.create_invoice(&public(&keys, 4, T0), params(5_000)).unwrap();
         r.create(5_000);
         assert_eq!(
@@ -1522,7 +1858,8 @@ pub(crate) mod tests {
             (page.invoices[0].index, page.invoices[0].creator.clone()),
             (2, r.admin_keys.public_key().to_hex())
         );
-        assert_eq!(page.next_before, Some(1));
+        // The cursor is the insertion order, not the address index.
+        assert_eq!(page.next_before, Some(2));
         let next = ListInvoicesParams {
             limit: Some(2),
             before: page.next_before,
