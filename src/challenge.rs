@@ -440,6 +440,16 @@ mod tests {
     }
 
     #[test]
+    fn work_agrees_with_the_client_vectors() {
+        // From the clients' vectors.json (generated from @deadhop/client).
+        const TOKEN: &str = "CzBVep_E6Q4zWH2ix-wRNluApcrvFDleg6jN8hc8YYar0PUaP2SJrtP4HUJnjLHW-yBFao-02f4jSG2St9wBJktwlbrfBClOc5i94gcsUXabwOUKL1R5nsPoDTJXfKHG6xA1Wn-kye4TOF2C";
+        for (nonce, bits) in [(0x2f, 6), (0x5a, 9), (0x1601, 12), (0xdead_beef, 2), (u64::MAX, 1)] {
+            assert!(work_ok(TOKEN, nonce, bits), "{nonce:x}");
+            assert!(!work_ok(TOKEN, nonce, bits + 1), "{nonce:x}");
+        }
+    }
+
+    #[test]
     fn nonces_are_short_lowercase_hex() {
         assert_eq!(parse_nonce("0"), Some(0));
         assert_eq!(parse_nonce("ffffffffffffffff"), Some(u64::MAX));
