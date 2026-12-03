@@ -5,6 +5,9 @@ pub mod config;
 pub mod db;
 pub mod electrum;
 pub mod error;
+pub mod fresh;
+#[cfg(test)]
+mod freshtests;
 pub mod handshake;
 pub mod i2p;
 pub mod invoicekeys;

@@ -73,6 +73,11 @@ pub struct InvoiceRow {
     /// Transactions the address had already seen when this invoice took it
     /// (a pooled address): they paid earlier invoices and never count here.
     pub prior_txids: Vec<String>,
+    /// Payments confirmed at or below this height were on the address before
+    /// the invoice was made (another wallet on the same account), and never
+    /// count. `None`: the tip was not known yet, or the invoice is older than
+    /// this rule; every payment counts.
+    pub before_height: Option<u32>,
 }
 
 /// Fields supplied when creating an invoice.
@@ -84,6 +89,8 @@ pub struct NewInvoice<'a> {
     pub expires_at: u64,
     pub creator: &'a str,
     pub key: &'a str,
+    /// See [`InvoiceRow::before_height`].
+    pub before_height: Option<u32>,
 }
 
 /// Aggregate figures of one key's invoices.
@@ -127,7 +134,7 @@ pub struct PoolStats {
 
 const COLUMNS: &str =
     "id, idx, address, amount_sat, memo, status, received_sat, confirmed_sat, created_at, expires_at, \
-     settled_at, creator, key, rowid, prior_txids";
+     settled_at, creator, key, rowid, prior_txids, before_height";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS invoices (
@@ -144,7 +151,8 @@ CREATE TABLE IF NOT EXISTS invoices (
     settled_at    INTEGER,
     creator       TEXT NOT NULL,
     key           TEXT NOT NULL DEFAULT 'invoices',
-    prior_txids   TEXT NOT NULL DEFAULT '[]'
+    prior_txids   TEXT NOT NULL DEFAULT '[]',
+    before_height INTEGER
 );
 CREATE TABLE IF NOT EXISTS pool (
     idx        INTEGER PRIMARY KEY,
@@ -233,7 +241,8 @@ CREATE TABLE invoices_rebuilt (
     settled_at    INTEGER,
     creator       TEXT NOT NULL,
     key           TEXT NOT NULL DEFAULT 'invoices',
-    prior_txids   TEXT NOT NULL DEFAULT '[]'
+    prior_txids   TEXT NOT NULL DEFAULT '[]',
+    before_height INTEGER
 );
 INSERT INTO invoices_rebuilt (rowid, id, idx, address, amount_sat, memo, status, received_sat, confirmed_sat,
                               created_at, expires_at, settled_at, creator, key)
@@ -246,6 +255,9 @@ ALTER TABLE invoices_rebuilt RENAME TO invoices;
 /// Databases from before invoice keys: every invoice came in on the original key.
 const ADD_KEY_COLUMN: &str = "ALTER TABLE invoices ADD COLUMN key TEXT NOT NULL DEFAULT 'invoices'";
 const HAS_KEY_COLUMN: &str = "SELECT COUNT(*) FROM pragma_table_info('invoices') WHERE name = 'key'";
+/// Databases from 0.2.1 and before: their invoices count every payment.
+const ADD_BEFORE_HEIGHT: &str = "ALTER TABLE invoices ADD COLUMN before_height INTEGER";
+const HAS_BEFORE_HEIGHT: &str = "SELECT COUNT(*) FROM pragma_table_info('invoices') WHERE name = 'before_height'";
 const KEY_INDEX: &str = "CREATE INDEX IF NOT EXISTS invoices_key ON invoices(key)";
 const KEY_ROW_COLUMNS: &str =
     "id, label, description, color, name, public_invoicing, announce, created_at, created_by, archived_at";
@@ -325,6 +337,7 @@ fn row_to_invoice(r: &Row<'_>) -> rusqlite::Result<RawInvoice> {
             key: r.get(12)?,
             seq: r.get(13)?,
             prior_txids: Vec::new(),
+            before_height: r.get(15)?,
         },
         status,
         r.get(14)?,
@@ -447,6 +460,10 @@ impl Db {
             tx.execute_batch(REBUILD)?;
             tx.commit()?;
         }
+        let has_before: bool = conn.query_row(HAS_BEFORE_HEIGHT, [], |r| r.get(0))?;
+        if !has_before {
+            conn.execute_batch(ADD_BEFORE_HEIGHT)?;
+        }
         conn.execute_batch(INDEXES)?;
         conn.execute_batch(KEY_INDEX)?;
         // Databases from before the high-water mark existed: start it above
@@ -521,8 +538,8 @@ impl Db {
         };
         tx.execute(
             "INSERT INTO invoices (id, idx, address, amount_sat, memo, status, created_at, expires_at, creator, key,
-                                   prior_txids)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, ?10)",
+                                   prior_txids, before_height)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 new.id,
                 index,
@@ -533,7 +550,8 @@ impl Db {
                 new.expires_at,
                 new.creator,
                 new.key,
-                txids_json(&prior)
+                txids_json(&prior),
+                new.before_height
             ],
         )?;
         let seq: u32 = tx.query_row("SELECT last_insert_rowid()", [], |r| r.get(0))?;
@@ -554,6 +572,7 @@ impl Db {
             key: new.key.to_string(),
             seq,
             prior_txids: prior,
+            before_height: new.before_height,
         })
     }
 
@@ -1059,6 +1078,7 @@ mod tests {
             expires_at,
             creator: "c",
             key: "invoices",
+            before_height: None,
         }
     }
 
@@ -1580,5 +1600,34 @@ mod tests {
         let db = Db::open(&path).unwrap();
         assert_eq!(db.list(None, None, 10).unwrap().len(), 3);
         assert_eq!(std::fs::metadata(&backup).unwrap().modified().unwrap(), modified);
+    }
+
+    #[test]
+    fn a_database_from_0_2_gains_before_height_and_its_invoices_count_every_payment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deadhop.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE invoices (id TEXT PRIMARY KEY, idx INTEGER NOT NULL, address TEXT NOT NULL,
+                 amount_sat INTEGER NOT NULL, memo TEXT NOT NULL, status TEXT NOT NULL,
+                 received_sat INTEGER NOT NULL DEFAULT 0, confirmed_sat INTEGER NOT NULL DEFAULT 0,
+                 created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, settled_at INTEGER, creator TEXT NOT NULL,
+                 key TEXT NOT NULL DEFAULT 'invoices', prior_txids TEXT NOT NULL DEFAULT '[]');
+                 INSERT INTO invoices (id, idx, address, amount_sat, memo, status, created_at, expires_at, creator)
+                 VALUES ('a', 0, 'addr0', 5, '', 'pending', 1, 2, 'k');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.get("a").unwrap().unwrap().before_height, None);
+        let new = NewInvoice {
+            before_height: Some(94),
+            ..new("b", 3, 4)
+        };
+        db.insert(&new, &|i| Ok(format!("addr{i}"))).unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.get("b").unwrap().unwrap().before_height, Some(94));
     }
 }
