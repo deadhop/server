@@ -411,6 +411,17 @@ pub struct AnnounceFacts {
     pub setting: String,
 }
 
+/// Add a host's own findings to an audit, scored as the audit scores its own.
+pub fn with_findings(mut audit: PrivacyAudit, extra: Vec<PrivacyCheck>) -> PrivacyAudit {
+    for c in extra {
+        audit.score = audit.score.saturating_sub(c.points);
+        audit.checked += u32::from(c.result != "not_checked");
+        audit.total += 1;
+        audit.checks.push(c);
+    }
+    audit
+}
+
 /// Looks up the addresses of `host`; empty when it cannot be resolved.
 pub type Resolver = std::sync::Arc<
     dyn Fn(String, u16) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<std::net::IpAddr>> + Send>>
@@ -1185,6 +1196,24 @@ mod tests {
         );
         assert_eq!(find("service_ports").title, "lnaddr-node listens on nothing");
         assert_eq!((a.score, a.checked, a.total), (90, 5, 8));
+    }
+
+    #[test]
+    fn a_hosts_own_findings_are_scored_like_the_rest() {
+        let base = PrivacyAudit {
+            score: 95,
+            checked: 3,
+            total: 4,
+            ran_at: 1,
+            checks: Vec::new(),
+        };
+        assert_eq!(with_findings(base.clone(), Vec::new()), base);
+        let extra = vec![
+            finding("mine", "exposure", "t", "to_fix", 15, "s", Vec::new(), None),
+            finding("later", "exposure", "t", "not_checked", 0, "s", Vec::new(), None),
+        ];
+        let a = with_findings(base, extra);
+        assert_eq!((a.score, a.checked, a.total, a.checks.len()), (80, 4, 6, 2));
     }
 
     #[test]

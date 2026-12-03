@@ -12,7 +12,7 @@
 use crate::db::InvoiceRow;
 use crate::electrum::Payment;
 use crate::error::Result;
-use crate::privacy::{PrivacyAudit, PrivacyCheck};
+use crate::privacy::PrivacyCheck;
 use crate::service::Service;
 
 /// Blocks below the tip an invoice still counts payments from. A payment made
@@ -116,12 +116,12 @@ impl Service {
                     "None of the next {AHEAD} addresses deadhop will hand out has received a payment, so no other \
                      wallet seems to be using this account."
                 ),
-                evidence: vec![range, "with payments   0".into()],
+                evidence: vec![range, "with payments   none".into()],
                 fix: None,
             }
         } else {
-            let mut evidence = vec![range, format!("with payments   {}", a.used.len())];
-            evidence.extend(a.used.iter().take(18).map(|i| format!("index {i}   has payments")));
+            let listed: Vec<String> = a.used.iter().map(u32::to_string).collect();
+            let evidence = vec![range, format!("with payments   {}", listed.join(", "))];
             PrivacyCheck {
                 id: "account_shared".into(),
                 area: "exposure".into(),
@@ -143,15 +143,4 @@ impl Service {
             }
         })
     }
-}
-
-/// Add the account finding to an audit, scored as the audit scores its own.
-pub fn with_account(mut audit: PrivacyAudit, finding: Option<PrivacyCheck>) -> PrivacyAudit {
-    if let Some(c) = finding {
-        audit.score = audit.score.saturating_sub(c.points);
-        audit.checked += 1;
-        audit.total += 1;
-        audit.checks.push(c);
-    }
-    audit
 }
