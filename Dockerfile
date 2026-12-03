@@ -5,6 +5,8 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY vendor ./vendor
 COPY src ./src
+# Cargo.toml names the BDD runner as a test target; the manifest does not parse without it.
+COPY tests/bdd.rs ./tests/bdd.rs
 RUN cargo build --release --locked --bin deadhop \
  && strip target/release/deadhop
 
