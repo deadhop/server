@@ -228,7 +228,7 @@ pub struct Service {
     pub(crate) cfg: Config,
     pub(crate) db: Db,
     pub(crate) wallet: Wallet,
-    chain: Arc<dyn Chain>,
+    pub(crate) chain: Arc<dyn Chain>,
     pub(crate) pow: PowGuard,
     /// Budget for invoice creation by the public.
     create_limiter: RateLimiter,
@@ -236,6 +236,8 @@ pub struct Service {
     request_limiter: RateLimiter,
     pub(crate) clock: Clock,
     pub(crate) chain_state: Mutex<ChainState>,
+    /// The last look at the next addresses (see [`crate::fresh`]).
+    pub(crate) ahead: Mutex<Option<crate::fresh::AheadCheck>>,
     /// Live settings: environment defaults plus stored overrides.
     settings: RwLock<Settings>,
     /// Why stored overrides were not applied at startup, if they were not.
@@ -490,6 +492,7 @@ impl Service {
             chain,
             clock,
             chain_state: Mutex::new(ChainState::default()),
+            ahead: Mutex::new(None),
         };
         Ok(svc)
     }
@@ -882,6 +885,7 @@ impl Service {
                 expires_at: now + expiry,
                 creator: pubkey,
                 key: &key,
+                before_height: crate::fresh::before_height(self.last_tip()),
             },
             &|index| Ok(self.wallet.address(index)?.to_string()),
             shield.address_pool,
@@ -1134,6 +1138,11 @@ impl Service {
                 report.failure = Some(e);
             }
         }
+        if report.failure.is_none() {
+            if let Err(e) = self.check_ahead().await {
+                tracing::debug!(error = %e, "could not look at the next addresses");
+            }
+        }
         let mut h = self
             .chain_state
             .lock()
@@ -1265,10 +1274,11 @@ impl Service {
                         report.tip = Some(*tip);
                         match &outcomes[i] {
                             Ok(payments) => {
-                                // On a pooled address, earlier invoices' payments never count.
+                                // Earlier invoices' payments on a pooled address, and
+                                // payments from before the invoice, never count.
                                 let own: Vec<Payment> = payments
                                     .iter()
-                                    .filter(|p| !inv.prior_txids.contains(&p.txid))
+                                    .filter(|p| crate::fresh::counts(p, inv))
                                     .cloned()
                                     .collect();
                                 tally(&own, *tip, min_confirmations)
@@ -2029,10 +2039,11 @@ pub(crate) mod tests {
         r.fake.pay(&r.script(&invs[0]), 5_000, 0);
         r.fake.pay(&r.script(&invs[POLL_CHUNK + 4]), 5_000, 0);
         assert_eq!(r.svc.poll_once().await.unwrap(), 2);
+        // Two chunks, then one look at the next addresses (`crate::fresh`).
         assert_eq!(
             r.fake
                 .set(|s| s.calls.iter().filter(|m| *m == "blockchain.headers.subscribe").count()),
-            2
+            3
         );
     }
 
@@ -2199,6 +2210,7 @@ pub(crate) mod tests {
             expires_at: T0 + 60,
             creator: "x",
             key: "invoices",
+            before_height: None,
         };
         r.svc.db.insert(&broken, &|_| Ok("not-an-address".into())).unwrap();
         assert!(r.svc.poll_once().await.is_err());

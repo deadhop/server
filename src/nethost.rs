@@ -178,7 +178,8 @@ impl Service {
 
     /// What can be learned about where this service runs (operators only).
     pub async fn privacy_audit(&self, caller: &Caller) -> Result<PrivacyAudit> {
-        Ok(self.net.privacy_audit(self, caller).await?)
+        let audit = self.net.privacy_audit(self, caller).await?;
+        Ok(crate::fresh::with_account(audit, self.account_finding()))
     }
 
     /// Look at the proxies again at once, and undo the change (once) if none
