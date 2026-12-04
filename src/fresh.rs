@@ -62,14 +62,16 @@ impl Service {
     /// [`AHEAD_EVERY_SECS`].
     pub(crate) async fn check_ahead(&self) -> Result<()> {
         let now = (self.clock)();
-        let due = self
-            .ahead
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_none_or(|a| now >= a.at + AHEAD_EVERY_SECS);
-        if !due {
-            return Ok(());
+        {
+            // A failed look waits its hour too: the backend is not asked on every poll.
+            let mut tried = self
+                .ahead_tried
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if tried.is_some_and(|t| now < t + AHEAD_EVERY_SECS) {
+                return Ok(());
+            }
+            *tried = Some(now);
         }
         let from = self.db.next_index()?;
         let mut scripts = Vec::new();
@@ -129,15 +131,16 @@ impl Service {
                 result: "to_fix".into(),
                 points: SHARED_POINTS,
                 summary: format!(
-                    "{} of the next {AHEAD} addresses deadhop will hand out already have payments. Another wallet \
-                     hands out addresses from this account too: its payments can count toward invoices, and \
-                     this server sees that wallet's history.",
+                    "{} of the next {AHEAD} addresses deadhop will hand out already have payments. Either another \
+                     wallet hands out addresses from this account too, so its payments can count toward invoices \
+                     and this server sees its history, or an earlier deadhop database used this key.",
                     a.used.len()
                 ),
                 evidence,
                 fix: Some(
-                    "Give deadhop an account used for nothing else (a new account or a new wallet). A database \
-                     keeps the key it started with, so the new key needs a new data directory."
+                    "Another wallet: give deadhop an account used for nothing else (a new account or a new wallet); \
+                     a database keeps the key it started with, so the new key needs a new data directory. An \
+                     earlier database: restore it from its backup instead of starting over."
                         .into(),
                 ),
             }

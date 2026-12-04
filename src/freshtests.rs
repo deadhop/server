@@ -144,4 +144,11 @@ async fn a_failed_look_ahead_leaves_the_poll_alone() {
         .set(|s| s.error_on.insert("blockchain.scripthash.get_history".into()));
     r.svc.poll_once().await.unwrap();
     assert!(r.svc.ahead.lock().unwrap().is_none());
+    // Not asked again on the next poll, but an hour later.
+    r.fake.set(|s| s.error_on.clear());
+    r.svc.poll_once().await.unwrap();
+    assert!(r.svc.ahead.lock().unwrap().is_none());
+    r.now.fetch_add(AHEAD_EVERY_SECS, Ordering::SeqCst);
+    r.svc.poll_once().await.unwrap();
+    assert!(r.svc.ahead.lock().unwrap().is_some());
 }
