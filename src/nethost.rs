@@ -69,6 +69,10 @@ impl NetworkHost for Service {
         self.db.relay_events_since(since).map_err(to_engine)
     }
 
+    fn extra_findings(&self) -> Vec<crate::privacy::PrivacyCheck> {
+        self.account_finding().into_iter().collect()
+    }
+
     fn audit_facts(&self) -> AuditFacts {
         AuditFacts {
             service: "deadhop".into(),

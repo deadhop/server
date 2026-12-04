@@ -118,6 +118,7 @@ impl Shop {
                     expires_at: at + 3_600,
                     creator: "past",
                     key: "invoices",
+                    before_height: None,
                 };
                 db.insert(&new, &|i| Ok(format!("addr{i}"))).unwrap();
                 // Long over: the poller marked them expired then.
@@ -483,6 +484,53 @@ async fn late_payment(w: &mut Shop, sats: u64) {
 async fn received(w: &mut Shop, sats: u64) {
     let id = w.newer.as_ref().unwrap().id.clone();
     assert_eq!(w.invoice(&id).await.received_sat, sats);
+}
+
+// --- an account of its own ---
+
+#[given(expr = "another wallet on the account was paid {int} sats at the first address long ago")]
+async fn paid_long_ago(w: &mut Shop, sats: u64) {
+    w.svc().await;
+    let address = w.wallet.address(0).unwrap().to_string();
+    w.pay(&address, sats, 40);
+    // The poller learns the tip (100).
+    w.poll().await;
+}
+
+#[given(expr = "another wallet on the account was paid {int} sats at the third address")]
+async fn paid_ahead(w: &mut Shop, sats: u64) {
+    w.svc().await;
+    let address = w.wallet.address(2).unwrap().to_string();
+    w.pay(&address, sats, 0);
+}
+
+#[then("it has the first address")]
+fn first_address(w: &mut Shop) {
+    assert_eq!(
+        w.newer.as_ref().unwrap().address,
+        w.wallet.address(0).unwrap().to_string()
+    );
+}
+
+#[when(expr = "the customer pays {int} sats to it")]
+async fn customer_pays(w: &mut Shop, sats: u64) {
+    let address = w.newer.as_ref().unwrap().address.clone();
+    w.pay(&address, sats, 0);
+    w.poll().await;
+}
+
+#[when("the poller has looked at the chain")]
+async fn looked(w: &mut Shop) {
+    w.poll().await;
+}
+
+#[then(expr = "the privacy audit finds {string}")]
+async fn audit_finds(w: &mut Shop, title: String) {
+    let svc = w.svc().await;
+    let caller = w.caller(&w.admin.clone(), 0);
+    let audit = svc.privacy_audit(&caller).await.unwrap();
+    let found = audit.checks.iter().find(|c| c.id == "account_shared").unwrap();
+    assert_eq!(found.title, title);
 }
 
 #[tokio::main]
