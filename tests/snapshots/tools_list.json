@@ -1570,6 +1570,7 @@
       "required": [
         "addresses_created",
         "paid_addresses",
+        "last_paid_index",
         "gap_limit_needed"
       ],
       "type": "object"
