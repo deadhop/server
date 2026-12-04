@@ -238,6 +238,8 @@ pub struct Service {
     pub(crate) chain_state: Mutex<ChainState>,
     /// The last look at the next addresses (see [`crate::fresh`]).
     pub(crate) ahead: Mutex<Option<crate::fresh::AheadCheck>>,
+    /// When the next addresses were last asked for, whether or not that worked.
+    pub(crate) ahead_tried: Mutex<Option<u64>>,
     /// Live settings: environment defaults plus stored overrides.
     settings: RwLock<Settings>,
     /// Why stored overrides were not applied at startup, if they were not.
@@ -493,6 +495,7 @@ impl Service {
             clock,
             chain_state: Mutex::new(ChainState::default()),
             ahead: Mutex::new(None),
+            ahead_tried: Mutex::new(None),
         };
         Ok(svc)
     }
