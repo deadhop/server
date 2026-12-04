@@ -50,6 +50,11 @@ pub trait NetworkHost: Send + Sync {
     fn relay_events_since(&self, since: u64) -> Result<Vec<RelayEventRow>>;
     /// What the privacy audit needs to know about the host itself.
     fn audit_facts(&self) -> AuditFacts;
+    /// Findings of the host's own, added to the privacy audit as they are
+    /// (the payment service's look at its account, for one).
+    fn extra_findings(&self) -> Vec<crate::privacy::PrivacyCheck> {
+        Vec::new()
+    }
 }
 
 /// Connection state of one relay, as reported by the transport.
@@ -613,21 +618,25 @@ impl NetworkRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
             .filter(|c| c.proxy == redact(&proxy_raw));
-        Ok(audit(AuditInputs {
-            proxy: spec.as_ref(),
-            proxy_shown: redact(&proxy_raw),
-            proxy_locked: host.proxy_locked(),
-            transparent,
-            configured,
-            offline,
-            relays,
-            last_check,
-            facts,
-            listening: own_listening(&self.proc_net),
-            direct_by_rule: self.direct_by_rule(host).await,
-            default_direct,
-            now: host.now(),
-        }))
+        let extra = host.extra_findings();
+        Ok(crate::privacy::with_findings(
+            audit(AuditInputs {
+                proxy: spec.as_ref(),
+                proxy_shown: redact(&proxy_raw),
+                proxy_locked: host.proxy_locked(),
+                transparent,
+                configured,
+                offline,
+                relays,
+                last_check,
+                facts,
+                listening: own_listening(&self.proc_net),
+                direct_by_rule: self.direct_by_rule(host).await,
+                default_direct,
+                now: host.now(),
+            }),
+            extra,
+        ))
     }
 
     /// Relays a routing rule sends straight to a host on the internet (not
