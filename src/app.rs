@@ -1460,6 +1460,7 @@ mod tests {
                 "check_relays",
                 "control_service",
                 "create_invoice",
+                "get_address_gap",
                 "get_audit_log",
                 "get_health",
                 "get_info",
@@ -1518,6 +1519,11 @@ mod tests {
             .unwrap();
         let refused = call(&admin, "update_address_pool", json!({"enabled": true})).await;
         assert!(refused.is_err(), "the pool needs the acknowledgement");
+        let gap = call(&admin, "get_address_gap", json!({})).await.unwrap();
+        assert_eq!(
+            gap,
+            json!({"addresses_created": 0, "paid_addresses": 0, "last_paid_index": null, "gap_limit_needed": 1})
+        );
 
         let inv = call(
             &admin,

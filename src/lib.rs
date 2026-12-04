@@ -8,6 +8,7 @@ pub mod error;
 pub mod fresh;
 #[cfg(test)]
 mod freshtests;
+pub mod gap;
 pub mod handshake;
 pub mod i2p;
 pub mod invoicekeys;
