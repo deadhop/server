@@ -1,7 +1,7 @@
 //! An MCP server must not keep memory for every request it has answered
 //! (#46). rmcp 1.8.0 kept each finished response-send task in a `JoinSet`
-//! until the session ended, and a ContextVM session never ends; the copy in
-//! `server/vendor/rmcp` reaps them as they finish, as rmcp 3.x does.
+//! until the session ended, and a ContextVM session never ends. rmcp 3.x
+//! reaps them as they finish; this test keeps that from coming back.
 //!
 //! The test counts live heap bytes with a global allocator, so it is the only
 //! test in this binary: nothing else allocates while it measures.
@@ -33,10 +33,15 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOC: Counting = Counting;
 
-/// A server that answers with rmcp's defaults.
+/// A server that answers with rmcp's defaults. rmcp 3 answers `tools/list`
+/// only for a server that offers tools.
 struct Quiet;
 
-impl rmcp::ServerHandler for Quiet {}
+impl rmcp::ServerHandler for Quiet {
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        rmcp::model::ServerConfig::new(rmcp::model::ServerCapabilities::builder().enable_tools().build())
+    }
+}
 
 const WARMUP: usize = 500;
 const MEASURED: usize = 5_000;

@@ -21,7 +21,7 @@ async-trait = { version = "0.1", optional = true }
 # The relay library's websocket message type (same version it uses).
 async-wsocket = { version = "=0.13.2", default-features = false }
 base64 = "0.22"
-contextvm-sdk = { version = "0.2.2", optional = true }
+contextvm-sdk = { version = "0.3.0", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 nostr-sdk = "0.44"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -36,8 +36,3 @@ webpki-roots = "0.26"
 [dev-dependencies]
 nostr-relay-builder = "0.44"
 serde_json = "1"
-
-# rmcp 1.8.0 with the response-task reaping fix backported from rmcp 3.x
-# (#46). Drop when contextvm-sdk moves to rmcp 3.x.
-[patch.crates-io]
-rmcp = { path = "../../vendor/rmcp" }
