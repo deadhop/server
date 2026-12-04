@@ -1530,6 +1530,53 @@
     }
   },
   {
+    "description": "Operators only: the gap limit a wallet on this account needs to find every payment, and the numbers behind it.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "get_address_gap",
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "addresses_created": {
+          "description": "Addresses handed out so far: indices 0 up to this number, not included.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gap_limit_needed": {
+          "description": "The smallest gap limit with which a wallet on this account finds every\naddress handed out so far, the last paid one and every one after it.\nEach new invoice can raise it by one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_paid_index": {
+          "description": "The highest of those; null until a payment confirms.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "paid_addresses": {
+          "description": "Addresses (indices) with a confirmed payment to an invoice.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "addresses_created",
+        "paid_addresses",
+        "last_paid_index",
+        "gap_limit_needed"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "description": "Operators only: recent operator actions.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
