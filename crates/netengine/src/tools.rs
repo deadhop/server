@@ -45,9 +45,7 @@ fn tool<P: rmcp::schemars::JsonSchema + 'static, T: rmcp::schemars::JsonSchema +
         Some(description.into()),
         rmcp::handler::server::common::schema_for_input::<P>().expect("the parameters have a valid schema"),
     )
-    .with_raw_output_schema(
-        rmcp::handler::server::tool::schema_for_output::<T>().expect("the result has a valid schema"),
-    )
+    .with_raw_output_schema(rmcp::handler::server::common::schema_for_output::<T>())
 }
 
 /// A tool that takes no arguments.
@@ -57,9 +55,7 @@ fn bare<T: rmcp::schemars::JsonSchema + 'static>(name: &'static str, description
         Some(description.into()),
         rmcp::handler::server::common::schema_for_empty_input(),
     )
-    .with_raw_output_schema(
-        rmcp::handler::server::tool::schema_for_output::<T>().expect("the result has a valid schema"),
-    )
+    .with_raw_output_schema(rmcp::handler::server::common::schema_for_output::<T>())
 }
 
 fn resolve_i2p_name<S: NetworkServer>(
