@@ -3,7 +3,6 @@ FROM rust:1.99-slim-trixie AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-COPY vendor ./vendor
 COPY src ./src
 # Cargo.toml names the BDD runner as a test target; the manifest does not parse without it.
 COPY tests/bdd.rs ./tests/bdd.rs
