@@ -151,6 +151,7 @@
             "announce",
             "created_at",
             "created_by",
+            "archived_at",
             "pubkey",
             "original",
             "relays",
@@ -211,7 +212,8 @@
             "confirmed",
             "expired",
             "confirmed_sat",
-            "detected_sat"
+            "detected_sat",
+            "last_paid_at"
           ],
           "type": "object"
         }
@@ -452,7 +454,8 @@
           "required": [
             "pubkey",
             "label",
-            "source"
+            "source",
+            "added_at"
           ],
           "type": "object"
         },
@@ -475,7 +478,8 @@
           "required": [
             "id",
             "name",
-            "url"
+            "url",
+            "i2p"
           ],
           "type": "object"
         },
@@ -519,8 +523,12 @@
           },
           "required": [
             "id",
+            "name",
             "proxies",
-            "strategy"
+            "strategy",
+            "rotate_secs",
+            "chaos_min_secs",
+            "chaos_max_secs"
           ],
           "type": "object"
         },
@@ -575,9 +583,13 @@
           },
           "required": [
             "list",
+            "groups",
             "default",
+            "default_keys",
             "offline",
-            "transparent"
+            "transparent",
+            "rules",
+            "i2p_registries"
           ],
           "type": "object"
         },
@@ -610,8 +622,11 @@
             }
           },
           "required": [
+            "name",
             "match",
-            "to"
+            "keys",
+            "to",
+            "fallback"
           ],
           "type": "object"
         },
@@ -736,6 +751,8 @@
           "required": [
             "name",
             "relays",
+            "relay_keys",
+            "relay_names",
             "public_invoicing",
             "pow_bits",
             "pow_window_secs",
@@ -965,6 +982,7 @@
             "announce",
             "created_at",
             "created_by",
+            "archived_at",
             "pubkey",
             "original",
             "relays",
@@ -1025,7 +1043,8 @@
             "confirmed",
             "expired",
             "confirmed_sat",
-            "detected_sat"
+            "detected_sat",
+            "last_paid_at"
           ],
           "type": "object"
         }
@@ -1152,7 +1171,8 @@
             "relay",
             "ok",
             "code",
-            "reason"
+            "reason",
+            "ms"
           ],
           "type": "object"
         }
@@ -1244,7 +1264,9 @@
             "relay",
             "status",
             "connects",
+            "forwards",
             "rate_limited",
+            "ms",
             "detail",
             "checked_at"
           ],
@@ -1500,6 +1522,7 @@
         "confirmed_sat",
         "created_at",
         "expires_at",
+        "settled_at",
         "bip21",
         "confirmations_required"
       ],
@@ -1667,6 +1690,8 @@
           },
           "required": [
             "ok",
+            "tip_height",
+            "last_poll_at",
             "poll_secs",
             "watch_errors",
             "backend_local",
@@ -1708,7 +1733,8 @@
             "ok",
             "size_bytes",
             "invoices",
-            "backups"
+            "backups",
+            "last_backup_at"
           ],
           "type": "object"
         },
@@ -1778,7 +1804,9 @@
           "required": [
             "group",
             "state",
-            "reachable"
+            "active",
+            "reachable",
+            "next_switch_at"
           ],
           "type": "object"
         },
@@ -1870,7 +1898,9 @@
             "key",
             "default",
             "state",
+            "active",
             "reachable",
+            "next_switch_at",
             "uses_default",
             "groups"
           ],
@@ -1951,8 +1981,10 @@
             "default",
             "offline",
             "transparent",
+            "active",
             "reachable",
             "total",
+            "next_switch_at",
             "proxies",
             "lanes",
             "routes"
@@ -2053,7 +2085,11 @@
           "required": [
             "id",
             "name",
-            "url"
+            "url",
+            "reachable",
+            "checked_at",
+            "status",
+            "reason"
           ],
           "type": "object"
         },
@@ -2102,7 +2138,8 @@
             "relay",
             "ok",
             "code",
-            "reason"
+            "reason",
+            "ms"
           ],
           "type": "object"
         },
@@ -2152,7 +2189,9 @@
             "relay",
             "status",
             "connects",
+            "forwards",
             "rate_limited",
+            "ms",
             "detail",
             "checked_at"
           ],
@@ -2219,7 +2258,9 @@
           "required": [
             "key",
             "relay",
+            "rule",
             "via",
+            "proxy",
             "reason"
           ],
           "type": "object"
@@ -2342,6 +2383,7 @@
         "keys",
         "relays",
         "proxy",
+        "proxy_check",
         "proxy_pool",
         "relay_health",
         "chain",
@@ -2543,6 +2585,7 @@
         "confirmed_sat",
         "created_at",
         "expires_at",
+        "settled_at",
         "bip21",
         "confirmations_required"
       ],
@@ -2840,6 +2883,8 @@
           },
           "required": [
             "relays",
+            "relay_keys",
+            "relay_names",
             "proxies"
           ],
           "type": "object"
@@ -2872,7 +2917,8 @@
           "required": [
             "id",
             "name",
-            "url"
+            "url",
+            "i2p"
           ],
           "type": "object"
         },
@@ -2916,8 +2962,12 @@
           },
           "required": [
             "id",
+            "name",
             "proxies",
-            "strategy"
+            "strategy",
+            "rotate_secs",
+            "chaos_min_secs",
+            "chaos_max_secs"
           ],
           "type": "object"
         },
@@ -2972,9 +3022,13 @@
           },
           "required": [
             "list",
+            "groups",
             "default",
+            "default_keys",
             "offline",
-            "transparent"
+            "transparent",
+            "rules",
+            "i2p_registries"
           ],
           "type": "object"
         },
@@ -3007,8 +3061,11 @@
             }
           },
           "required": [
+            "name",
             "match",
-            "to"
+            "keys",
+            "to",
+            "fallback"
           ],
           "type": "object"
         },
@@ -3267,7 +3324,8 @@
             "result",
             "points",
             "summary",
-            "evidence"
+            "evidence",
+            "fix"
           ],
           "type": "object"
         }
@@ -3410,6 +3468,7 @@
             "check_failures",
             "sends",
             "send_failures",
+            "avg_ms",
             "points"
           ],
           "type": "object"
@@ -3642,7 +3701,8 @@
           "required": [
             "pubkey",
             "label",
-            "source"
+            "source",
+            "added_at"
           ],
           "type": "object"
         },
@@ -3665,7 +3725,8 @@
           "required": [
             "id",
             "name",
-            "url"
+            "url",
+            "i2p"
           ],
           "type": "object"
         },
@@ -3709,8 +3770,12 @@
           },
           "required": [
             "id",
+            "name",
             "proxies",
-            "strategy"
+            "strategy",
+            "rotate_secs",
+            "chaos_min_secs",
+            "chaos_max_secs"
           ],
           "type": "object"
         },
@@ -3765,9 +3830,13 @@
           },
           "required": [
             "list",
+            "groups",
             "default",
+            "default_keys",
             "offline",
-            "transparent"
+            "transparent",
+            "rules",
+            "i2p_registries"
           ],
           "type": "object"
         },
@@ -3800,8 +3869,11 @@
             }
           },
           "required": [
+            "name",
             "match",
-            "to"
+            "keys",
+            "to",
+            "fallback"
           ],
           "type": "object"
         },
@@ -3926,6 +3998,8 @@
           "required": [
             "name",
             "relays",
+            "relay_keys",
+            "relay_names",
             "public_invoicing",
             "pow_bits",
             "pow_window_secs",
@@ -4329,6 +4403,7 @@
           "required": [
             "rate_ratio",
             "rate_raised",
+            "unpaid_share",
             "unpaid_raised",
             "watched",
             "watch_raised"
@@ -4417,6 +4492,7 @@
             "baseline_per_hour",
             "signals",
             "counts",
+            "hold",
             "series"
           ],
           "type": "object"
@@ -4527,6 +4603,8 @@
         "confirmed_sat",
         "detected_sat",
         "next_index",
+        "tip_height",
+        "last_poll_at",
         "chain_ok",
         "watch_errors"
       ],
@@ -4683,6 +4761,7 @@
             "announce",
             "created_at",
             "created_by",
+            "archived_at",
             "pubkey",
             "original",
             "relays",
@@ -4743,7 +4822,8 @@
             "confirmed",
             "expired",
             "confirmed_sat",
-            "detected_sat"
+            "detected_sat",
+            "last_paid_at"
           ],
           "type": "object"
         }
@@ -4944,6 +5024,7 @@
             "confirmed_sat",
             "created_at",
             "expires_at",
+            "settled_at",
             "bip21",
             "confirmations_required",
             "index",
@@ -4996,7 +5077,8 @@
         }
       },
       "required": [
-        "invoices"
+        "invoices",
+        "next_before"
       ],
       "type": "object"
     }
@@ -5200,7 +5282,8 @@
           "required": [
             "pubkey",
             "label",
-            "source"
+            "source",
+            "added_at"
           ],
           "type": "object"
         },
@@ -5223,7 +5306,8 @@
           "required": [
             "id",
             "name",
-            "url"
+            "url",
+            "i2p"
           ],
           "type": "object"
         },
@@ -5267,8 +5351,12 @@
           },
           "required": [
             "id",
+            "name",
             "proxies",
-            "strategy"
+            "strategy",
+            "rotate_secs",
+            "chaos_min_secs",
+            "chaos_max_secs"
           ],
           "type": "object"
         },
@@ -5323,9 +5411,13 @@
           },
           "required": [
             "list",
+            "groups",
             "default",
+            "default_keys",
             "offline",
-            "transparent"
+            "transparent",
+            "rules",
+            "i2p_registries"
           ],
           "type": "object"
         },
@@ -5358,8 +5450,11 @@
             }
           },
           "required": [
+            "name",
             "match",
-            "to"
+            "keys",
+            "to",
+            "fallback"
           ],
           "type": "object"
         },
@@ -5484,6 +5579,8 @@
           "required": [
             "name",
             "relays",
+            "relay_keys",
+            "relay_names",
             "public_invoicing",
             "pow_bits",
             "pow_window_secs",
@@ -5798,7 +5895,8 @@
           "required": [
             "pubkey",
             "label",
-            "source"
+            "source",
+            "added_at"
           ],
           "type": "object"
         },
@@ -5821,7 +5919,8 @@
           "required": [
             "id",
             "name",
-            "url"
+            "url",
+            "i2p"
           ],
           "type": "object"
         },
@@ -5865,8 +5964,12 @@
           },
           "required": [
             "id",
+            "name",
             "proxies",
-            "strategy"
+            "strategy",
+            "rotate_secs",
+            "chaos_min_secs",
+            "chaos_max_secs"
           ],
           "type": "object"
         },
@@ -5921,9 +6024,13 @@
           },
           "required": [
             "list",
+            "groups",
             "default",
+            "default_keys",
             "offline",
-            "transparent"
+            "transparent",
+            "rules",
+            "i2p_registries"
           ],
           "type": "object"
         },
@@ -5956,8 +6063,11 @@
             }
           },
           "required": [
+            "name",
             "match",
-            "to"
+            "keys",
+            "to",
+            "fallback"
           ],
           "type": "object"
         },
@@ -6082,6 +6192,8 @@
           "required": [
             "name",
             "relays",
+            "relay_keys",
+            "relay_names",
             "public_invoicing",
             "pow_bits",
             "pow_window_secs",
@@ -6401,6 +6513,7 @@
             "announce",
             "created_at",
             "created_by",
+            "archived_at",
             "pubkey",
             "original",
             "relays",
@@ -6461,7 +6574,8 @@
             "confirmed",
             "expired",
             "confirmed_sat",
-            "detected_sat"
+            "detected_sat",
+            "last_paid_at"
           ],
           "type": "object"
         }
@@ -6802,6 +6916,7 @@
           "required": [
             "rate_ratio",
             "rate_raised",
+            "unpaid_share",
             "unpaid_raised",
             "watched",
             "watch_raised"
@@ -6890,6 +7005,7 @@
             "baseline_per_hour",
             "signals",
             "counts",
+            "hold",
             "series"
           ],
           "type": "object"
@@ -7062,6 +7178,7 @@
             "announce",
             "created_at",
             "created_by",
+            "archived_at",
             "pubkey",
             "original",
             "relays",
@@ -7122,7 +7239,8 @@
             "confirmed",
             "expired",
             "confirmed_sat",
-            "detected_sat"
+            "detected_sat",
+            "last_paid_at"
           ],
           "type": "object"
         }
@@ -7629,6 +7747,8 @@
           },
           "required": [
             "relays",
+            "relay_keys",
+            "relay_names",
             "proxies"
           ],
           "type": "object"
@@ -7661,7 +7781,8 @@
           "required": [
             "id",
             "name",
-            "url"
+            "url",
+            "i2p"
           ],
           "type": "object"
         },
@@ -7705,8 +7826,12 @@
           },
           "required": [
             "id",
+            "name",
             "proxies",
-            "strategy"
+            "strategy",
+            "rotate_secs",
+            "chaos_min_secs",
+            "chaos_max_secs"
           ],
           "type": "object"
         },
@@ -7761,9 +7886,13 @@
           },
           "required": [
             "list",
+            "groups",
             "default",
+            "default_keys",
             "offline",
-            "transparent"
+            "transparent",
+            "rules",
+            "i2p_registries"
           ],
           "type": "object"
         },
@@ -7796,8 +7925,11 @@
             }
           },
           "required": [
+            "name",
             "match",
-            "to"
+            "keys",
+            "to",
+            "fallback"
           ],
           "type": "object"
         },
@@ -8580,7 +8712,8 @@
           "required": [
             "pubkey",
             "label",
-            "source"
+            "source",
+            "added_at"
           ],
           "type": "object"
         },
@@ -8603,7 +8736,8 @@
           "required": [
             "id",
             "name",
-            "url"
+            "url",
+            "i2p"
           ],
           "type": "object"
         },
@@ -8647,8 +8781,12 @@
           },
           "required": [
             "id",
+            "name",
             "proxies",
-            "strategy"
+            "strategy",
+            "rotate_secs",
+            "chaos_min_secs",
+            "chaos_max_secs"
           ],
           "type": "object"
         },
@@ -8703,9 +8841,13 @@
           },
           "required": [
             "list",
+            "groups",
             "default",
+            "default_keys",
             "offline",
-            "transparent"
+            "transparent",
+            "rules",
+            "i2p_registries"
           ],
           "type": "object"
         },
@@ -8738,8 +8880,11 @@
             }
           },
           "required": [
+            "name",
             "match",
-            "to"
+            "keys",
+            "to",
+            "fallback"
           ],
           "type": "object"
         },
@@ -8864,6 +9009,8 @@
           "required": [
             "name",
             "relays",
+            "relay_keys",
+            "relay_names",
             "public_invoicing",
             "pow_bits",
             "pow_window_secs",
@@ -9440,6 +9587,7 @@
           "required": [
             "rate_ratio",
             "rate_raised",
+            "unpaid_share",
             "unpaid_raised",
             "watched",
             "watch_raised"
@@ -9528,6 +9676,7 @@
             "baseline_per_hour",
             "signals",
             "counts",
+            "hold",
             "series"
           ],
           "type": "object"

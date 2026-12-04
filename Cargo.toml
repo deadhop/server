@@ -12,12 +12,12 @@ async-trait = "0.1"
 async-wsocket = { version = "=0.13.2", default-features = false }
 base64 = "0.22"
 bitcoin = { version = "0.32", default-features = false, features = ["std"] }
-contextvm-sdk = "0.2.2"
+contextvm-sdk = "0.3.0"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom = "0.2"
 hex = "0.4"
 nostr-sdk = "0.44"
-rmcp = { version = "1.8", features = ["server", "macros", "transport-worker"] }
+rmcp = { version = "3.12", features = ["server", "macros", "transport-worker"] }
 rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
@@ -60,7 +60,7 @@ deadhop-cvm = { path = "crates/cvm", features = ["test-support"] }
 deadhop-electrum = { path = "crates/electrum", features = ["test-support"] }
 deadhop-netengine = { path = "crates/netengine", features = ["test-support"] }
 nostr-relay-builder = "0.44"
-rmcp = { version = "1.8", features = ["server", "client", "macros", "transport-worker"] }
+rmcp = { version = "3.12", features = ["server", "client", "macros", "transport-worker"] }
 tempfile = "3"
 # Behaviour scenarios (tests/features), run by tests/bdd.rs.
 cucumber = "0.23"
@@ -76,8 +76,3 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
-
-# rmcp 1.8.0 with the response-task reaping fix backported from rmcp 3.x
-# (#46). Drop when contextvm-sdk moves to rmcp 3.x.
-[patch.crates-io]
-rmcp = { path = "vendor/rmcp" }

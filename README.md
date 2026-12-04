@@ -176,7 +176,6 @@ and Chrome) run from [deadhop/stack](https://github.com/deadhop/stack): `just cl
 ├── fixtures/       route-patterns.json: the routing contract shared with @deadhop/network-ui
 ├── src/            app, config, db, manage, mcp, pow, service, settings, …
 ├── tests/          binary tests, live Electrum and I2P tests, snapshots, fixtures
-├── vendor/rmcp/    rmcp 1.8.0 with the response-task reaping fix backported from 3.x
 ├── Cargo.toml
 ├── Dockerfile
 ├── justfile
@@ -184,7 +183,7 @@ and Chrome) run from [deadhop/stack](https://github.com/deadhop/stack): `just cl
 ```
 
 **The crates are used by other repositories.** deadhop/lnaddr and deadhop/wallet depend on
-`crates/*` and `vendor/rmcp` through git. A change to a crate's public API needs a follow-up
+`crates/*` through git. A change to a crate's public API needs a follow-up
 there: after it merges, they move with `just update-server-crates`. Each crate has its own
 `Cargo.lock` and its own 100% gate in `just check`.
 
