@@ -1373,7 +1373,7 @@ impl rmcp::ServerHandler for ToolServer {
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> std::result::Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+    ) -> std::result::Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
         let ctx = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         crate::tools::network_router::<Self>().call(ctx).await
     }
@@ -1383,11 +1383,9 @@ impl rmcp::ServerHandler for ToolServer {
         _: Option<rmcp::model::PaginatedRequestParams>,
         _: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> std::result::Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
-        Ok(rmcp::model::ListToolsResult {
-            tools: crate::tools::network_router::<Self>().list_all(),
-            meta: None,
-            next_cursor: None,
-        })
+        Ok(rmcp::model::ListToolsResult::with_all_items(
+            crate::tools::network_router::<Self>().list_all(),
+        ))
     }
 }
 

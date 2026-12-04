@@ -10,7 +10,7 @@ use std::sync::Arc;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::{Json, Parameters};
-use rmcp::model::{ErrorCode, Extensions, Implementation, ServerCapabilities, ServerInfo};
+use rmcp::model::{ErrorCode, Extensions, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::service::RequestContext;
 use rmcp::{tool, tool_handler, tool_router, ErrorData, RoleServer, ServerHandler};
 use serde_json::json;
@@ -438,7 +438,7 @@ impl ServerHandler for PayServer {
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         self.gate(&context.extensions)?;
         self.router.call(ToolCallContext::new(self, request, context)).await
     }
@@ -450,16 +450,14 @@ impl ServerHandler for PayServer {
     ) -> Result<rmcp::model::ListToolsResult, ErrorData> {
         self.gate(&context.extensions)?;
         tool_page(self.router.list_all(), request.and_then(|r| r.cursor).as_deref()).map(|(tools, next_cursor)| {
-            rmcp::model::ListToolsResult {
-                tools,
-                meta: None,
-                next_cursor,
-            }
+            let mut page = rmcp::model::ListToolsResult::with_all_items(tools);
+            page.next_cursor = next_cursor;
+            page
         })
     }
 
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("deadhop", env!("CARGO_PKG_VERSION")))
             .with_instructions("On-chain bitcoin invoices over ContextVM.")
     }

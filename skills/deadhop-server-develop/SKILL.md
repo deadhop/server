@@ -1,6 +1,6 @@
 ---
 name: deadhop-server-develop
-description: "Contribute to deadhop/server, the Rust payment service and the shared crates other deadhop tools build on. Use it whenever you change code in this repository: before writing a fix or feature, when `just check` or the 100% line and function coverage gate (cargo-llvm-cov) fails, when a snapshot test under tests/snapshots fails, when touching crates/* (consumed by deadhop/lnaddr and deadhop/wallet over git) or vendor/rmcp (patched into deadhop/lnaddr), when changing fixtures/route-patterns.json (copied into deadhop/js), or when preparing a pull request."
+description: "Contribute to deadhop/server, the Rust payment service and the shared crates other deadhop tools build on. Use it whenever you change code in this repository: before writing a fix or feature, when `just check` or the 100% line and function coverage gate (cargo-llvm-cov) fails, when a snapshot test under tests/snapshots fails, when touching crates/* (consumed by deadhop/lnaddr and deadhop/wallet over git), when changing fixtures/route-patterns.json (copied into deadhop/js), or when preparing a pull request."
 license: MIT
 metadata:
   repository: https://github.com/deadhop/server
@@ -9,8 +9,7 @@ metadata:
 # Develop deadhop/server
 
 This repository holds the payment service (`src/`) and the shared crates the other Rust
-tools build on (`crates/`: `tlspin`, `net`, `cvm`, `electrum`, `common`, `netengine`), plus a
-patched copy of rmcp in `vendor/rmcp`. Other repositories consume some of these files, so a
+tools build on (`crates/`: `tlspin`, `net`, `cvm`, `electrum`, `common`, `netengine`). Other repositories consume some of these files, so a
 change here can need a follow-up elsewhere; the sections below say when.
 
 ## Requirements
@@ -60,16 +59,12 @@ Change the original here first, merge it, then follow up in the consumer.
 | You changed | Who uses it | Follow-up |
 | --- | --- | --- |
 | `crates/*` public API | deadhop/lnaddr (`tlspin`, `cvm`, `net`, `common`, `netengine`) and deadhop/wallet (`common`, `electrum`, `net`, `tlspin`), by git from `main`, pinned by their `Cargo.lock` | After merge, run `just update-server-crates` in each consumer, adapt, open a pull request there |
-| `vendor/rmcp` | deadhop/lnaddr repeats the `[patch.crates-io] rmcp` override (a `[patch]` does not pass down from a dependency) | `just update-server-crates` in lnaddr moves `rmcp` too |
 | `fixtures/route-patterns.json` | deadhop/js `fixtures/route-patterns.json`, run by `@deadhop/network-ui`'s tests | Copy the file into deadhop/js in a pull request there |
 | `tests/snapshots/get_settings_full.json` or `pool_health.json` | deadhop/js `fixtures/server-snapshots/`, parsed by `@deadhop/network-ui`'s schemas | Copy them into deadhop/js |
 
 `fixtures/route-patterns.json` is a contract: the Rust router and the TypeScript network UI
 both run its cases, so change both sides together. Keep the crates' public API stable where
 you can; a breaking change means a pull request in every consumer.
-
-`vendor/rmcp` is rmcp 1.8.0 with one backport (marked "deadhop backport" in
-`src/service.rs`); its version must stay 1.8.0 for the patch to apply. See `vendor/README.md`.
 
 ## End to end
 
