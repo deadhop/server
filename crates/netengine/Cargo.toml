@@ -23,7 +23,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 getrandom = "0.2"
 hex = "0.4"
 nostr-sdk = "0.44"
-rmcp = { version = "1.8", features = ["server", "macros", "transport-worker"] }
+rmcp = { version = "3.12", features = ["server", "macros", "transport-worker"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -35,12 +35,7 @@ tracing = "0.1"
 [dev-dependencies]
 deadhop-net = { path = "../net", features = ["test-support"] }
 nostr-relay-builder = "0.44"
-rmcp = { version = "1.8", features = ["server", "client", "macros", "transport-worker", "transport-async-rw"] }
+rmcp = { version = "3.12", features = ["server", "client", "macros", "transport-worker", "transport-async-rw"] }
 tempfile = "3"
 # Same version as the relay library uses, so its websocket message type is shared.
 tokio-tungstenite = { version = "=0.26.2", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
-
-# rmcp 1.8.0 with the response-task reaping fix backported from rmcp 3.x
-# (#46). Drop when contextvm-sdk moves to rmcp 3.x.
-[patch.crates-io]
-rmcp = { path = "../../vendor/rmcp" }
