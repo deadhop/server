@@ -119,6 +119,17 @@ pub struct Totals {
     pub next_index: u32,
 }
 
+/// The indices with a confirmed payment, in short (see [`Db::paid_spread`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PaidSpread {
+    /// How many indices (an index the pool reused counts once).
+    pub count: u32,
+    /// The highest; `None` when there is none.
+    pub last: Option<u32>,
+    /// The widest step from one to the next, counting from −1 (0 when there is none).
+    pub widest: u32,
+}
+
 /// The address pool as it is (see [`Db::pool_stats`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
 pub struct PoolStats {
@@ -221,6 +232,11 @@ CREATE INDEX IF NOT EXISTS invoices_settled ON invoices(settled_at);
 CREATE INDEX IF NOT EXISTS invoices_idx ON invoices(idx);
 CREATE INDEX IF NOT EXISTS invoices_address ON invoices(address);
 ";
+
+/// The paid indices in short: count, highest, widest step (from −1).
+const PAID_SPREAD: &str = "SELECT COUNT(*), MAX(idx), COALESCE(MAX(idx - prev), 0) FROM (
+     SELECT idx, LAG(idx, 1, -1) OVER (ORDER BY idx) AS prev
+     FROM (SELECT DISTINCT idx FROM invoices WHERE confirmed_sat > 0))";
 
 /// Databases from before the address pool made `idx` and `address` unique.
 /// SQLite cannot drop a constraint, so the table is rebuilt once, keeping
@@ -634,6 +650,16 @@ impl Db {
             retired,
             reused,
         })
+    }
+
+    /// The indices with a confirmed payment: how many, the highest, and the
+    /// widest step between them (see [`crate::gap`]). One pass, in SQL.
+    pub fn paid_spread(&self) -> Result<PaidSpread> {
+        let row = self
+            .lock()
+            .query_row(PAID_SPREAD, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+        let (count, last, widest) = row?;
+        Ok(PaidSpread { count, last, widest })
     }
 
     /// Invoices created in `[from, to)`: how many, and how many received nothing.

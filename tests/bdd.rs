@@ -1,4 +1,4 @@
-//! Behaviour of the spam shield, checks and the address pool, written as
+//! Behaviour of the spam shield, checks, the address pool and the gap limit, written as
 //! scenarios (`tests/features/*.feature`). The steps drive the real service
 //! with a fake clock and a fake Electrum server.
 
@@ -531,6 +531,39 @@ async fn audit_finds(w: &mut Shop, title: String) {
     let audit = svc.privacy_audit(&caller).await.unwrap();
     let found = audit.checks.iter().find(|c| c.id == "account_shared").unwrap();
     assert_eq!(found.title, title);
+}
+
+// --- the gap limit a wallet needs ---
+
+#[given(expr = "{int} invoices were never paid")]
+async fn never_paid(w: &mut Shop, n: u32) {
+    for _ in 0..n {
+        w.operator_invoice(5_000).await;
+    }
+}
+
+#[when(expr = "an invoice for {int} sats is paid and confirmed")]
+async fn paid_confirmed(w: &mut Shop, sats: u64) {
+    let inv = w.operator_invoice(sats).await;
+    w.pay(&inv.address, sats, 90);
+    w.poll().await;
+    assert_eq!(w.invoice(&inv.id).await.confirmed_sat, sats);
+}
+
+#[when(expr = "an invoice for {int} sats is paid but not confirmed yet")]
+async fn paid_unconfirmed(w: &mut Shop, sats: u64) {
+    let inv = w.operator_invoice(sats).await;
+    w.pay(&inv.address, sats, 0);
+    w.poll().await;
+    let seen = w.invoice(&inv.id).await;
+    assert_eq!((seen.received_sat, seen.confirmed_sat), (sats, 0));
+}
+
+#[then(expr = "a wallet needs a gap limit of {int}")]
+async fn gap_needed(w: &mut Shop, n: u32) {
+    let svc = w.svc().await;
+    let caller = w.caller(&w.admin.clone(), 0);
+    assert_eq!(svc.get_address_gap(&caller).unwrap().gap_limit_needed, n);
 }
 
 #[tokio::main]
