@@ -16,6 +16,7 @@ use rmcp::{tool, tool_handler, tool_router, ErrorData, RoleServer, ServerHandler
 use serde_json::json;
 
 use crate::error::Error;
+use crate::gap::AddressGap;
 use crate::invoicekeys::{
     AddInvoiceKeyParams, InvoiceKeyIdParams, InvoiceKeyList, ListInvoiceKeysParams, UpdateInvoiceKeyParams,
 };
@@ -388,6 +389,15 @@ impl PayServer {
     async fn tool_get_shield(&self, ctx: RequestContext<RoleServer>) -> Result<Json<ShieldView>, ErrorData> {
         let c = caller_from(&ctx.extensions);
         self.svc.get_shield(&c).map(Json).map_err(rpc_error)
+    }
+
+    #[tool(
+        name = "get_address_gap",
+        description = "Operators only: the gap limit a wallet on this account needs to find every payment, and the numbers behind it."
+    )]
+    async fn tool_get_address_gap(&self, ctx: RequestContext<RoleServer>) -> Result<Json<AddressGap>, ErrorData> {
+        let c = caller_from(&ctx.extensions);
+        self.svc.get_address_gap(&c).map(Json).map_err(rpc_error)
     }
 
     #[tool(

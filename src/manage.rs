@@ -1234,6 +1234,7 @@ pub(crate) mod tests {
             "unauthorized"
         );
         assert_eq!(code(r.svc.get_settings(&s)), "unauthorized");
+        assert_eq!(code(r.svc.get_address_gap(&s)), "unauthorized");
         assert_eq!(
             code(r.svc.update_settings(&s, patch(serde_json::json!({})))),
             "unauthorized"
