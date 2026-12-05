@@ -78,6 +78,11 @@ pub struct InvoiceRow {
     /// count. `None`: the tip was not known yet, or the invoice is older than
     /// this rule; every payment counts.
     pub before_height: Option<u32>,
+    /// Made through the public path while the spam shield was up: if it is
+    /// never paid, its address may go to a later invoice (see [`crate::recycle`]).
+    pub under_shield: bool,
+    /// The invoice that had this address before, when the address was recycled.
+    pub recycled_from: Option<String>,
 }
 
 /// Fields supplied when creating an invoice.
@@ -91,6 +96,8 @@ pub struct NewInvoice<'a> {
     pub key: &'a str,
     /// See [`InvoiceRow::before_height`].
     pub before_height: Option<u32>,
+    /// See [`InvoiceRow::under_shield`].
+    pub under_shield: bool,
 }
 
 /// Aggregate figures of one key's invoices.
@@ -143,9 +150,86 @@ pub struct PoolStats {
     pub reused: u64,
 }
 
+/// The two recycling rules (see [`crate::recycle`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// Invoices made under the shield, after the late grace.
+    Spam,
+    /// Any invoice, after the late grace and the quarantine.
+    Unpaid,
+}
+
+impl Rule {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Rule::Spam => "spam",
+            Rule::Unpaid => "unpaid",
+        }
+    }
+}
+
+/// Which recycled addresses a new invoice may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Recycled {
+    /// Addresses the spam rule queued.
+    pub spam: bool,
+    /// Addresses the every-unpaid rule queued.
+    pub unpaid: bool,
+    /// Only addresses found without history at or after this time.
+    pub checked_since: u64,
+}
+
+/// How recycling went (see [`Db::recycle_counts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct RecycleCounts {
+    /// Invoices that got a recycled address.
+    pub handed_out: u64,
+    /// Addresses waiting to be handed out again.
+    pub queued: u64,
+    /// Of those, the ones found without history in the latest check.
+    pub armed: u64,
+    /// Addresses that got a payment while waiting: never handed out again.
+    pub dropped: u64,
+}
+
+/// An address's place in the recycling queue: rule, last check, dropped.
+pub type QueuedRow = (String, Option<u64>, bool);
+
+/// The lowest queued address checked recently enough, for a rule that is on.
+const TAKE_RECYCLED: &str = "SELECT idx, address, from_id FROM recycle
+     WHERE dropped = 0 AND checked_at >= ?1 AND ((rule = 'spam' AND ?2) OR (rule = 'unpaid' AND ?3))
+     ORDER BY idx LIMIT 1";
+/// Queue the addresses all of whose invoices expired unpaid at or before ?2
+/// (and after ?4, where this rule last looked), never pooled, never queued;
+/// for the spam rule, every one of their invoices was made under the shield.
+/// The invoice named is the latest on the address.
+const ENQUEUE: &str = "INSERT INTO recycle (idx, address, from_id, rule, queued_at)
+     SELECT idx, address, id, ?1, ?3 FROM (
+       SELECT i.idx, i.address, i.id, MAX(i.rowid) FROM invoices i
+       WHERE i.status = 'expired' AND i.received_sat = 0 AND i.expires_at <= ?2 AND i.expires_at > ?4
+         AND i.idx NOT IN (SELECT idx FROM pool) AND i.idx NOT IN (SELECT idx FROM recycle)
+         AND NOT EXISTS (SELECT 1 FROM invoices j WHERE j.idx = i.idx
+           AND (j.status <> 'expired' OR j.received_sat > 0 OR j.confirmed_sat > 0 OR j.expires_at > ?2
+                OR (?1 = 'spam' AND j.under_shield = 0)))
+       GROUP BY i.idx)";
+/// The earliest expiry in (?1, ?2] of an invoice that is not settled yet.
+const STILL_OPEN: &str =
+    "SELECT MIN(expires_at) FROM invoices WHERE status IN ('pending', 'detected') AND expires_at > ?1 AND expires_at <= ?2";
+/// Invoices that got a recycled address.
+const HANDED_OUT: &str = "SELECT COUNT(*) FROM invoices WHERE recycled_from IS NOT NULL";
+/// Waiting, checked at or after ?1, dropped.
+const RECYCLE_COUNTS: &str = "SELECT COALESCE(SUM(dropped = 0), 0), COALESCE(SUM(dropped = 0 AND checked_at >= ?1), 0),
+     COALESCE(SUM(dropped = 1), 0) FROM recycle";
+/// A free pool address goes to a new invoice.
+const TAKE_POOLED: &str = "UPDATE pool SET busy = 1, last_used = ?2 WHERE idx = ?1";
+/// A fresh address joins the pool.
+const JOIN_POOL: &str = "INSERT INTO pool (idx, address, last_used, busy) VALUES (?1, ?2, ?3, 1)";
+/// An address's place in the recycling queue.
+const STORY_QUEUED: &str = "SELECT rule, checked_at, dropped FROM recycle WHERE idx = ?1";
+
 const COLUMNS: &str =
     "id, idx, address, amount_sat, memo, status, received_sat, confirmed_sat, created_at, expires_at, \
-     settled_at, creator, key, rowid, prior_txids, before_height";
+     settled_at, creator, key, rowid, prior_txids, before_height, under_shield, recycled_from";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS invoices (
@@ -163,8 +247,20 @@ CREATE TABLE IF NOT EXISTS invoices (
     creator       TEXT NOT NULL,
     key           TEXT NOT NULL DEFAULT 'invoices',
     prior_txids   TEXT NOT NULL DEFAULT '[]',
-    before_height INTEGER
+    before_height INTEGER,
+    under_shield  INTEGER NOT NULL DEFAULT 0,
+    recycled_from TEXT
 );
+CREATE TABLE IF NOT EXISTS recycle (
+    idx        INTEGER PRIMARY KEY,
+    address    TEXT NOT NULL,
+    from_id    TEXT NOT NULL,
+    rule       TEXT NOT NULL,
+    queued_at  INTEGER NOT NULL,
+    checked_at INTEGER,
+    dropped    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS recycle_ready ON recycle(dropped, checked_at, idx);
 CREATE TABLE IF NOT EXISTS pool (
     idx        INTEGER PRIMARY KEY,
     address    TEXT NOT NULL UNIQUE,
@@ -258,7 +354,9 @@ CREATE TABLE invoices_rebuilt (
     creator       TEXT NOT NULL,
     key           TEXT NOT NULL DEFAULT 'invoices',
     prior_txids   TEXT NOT NULL DEFAULT '[]',
-    before_height INTEGER
+    before_height INTEGER,
+    under_shield  INTEGER NOT NULL DEFAULT 0,
+    recycled_from TEXT
 );
 INSERT INTO invoices_rebuilt (rowid, id, idx, address, amount_sat, memo, status, received_sat, confirmed_sat,
                               created_at, expires_at, settled_at, creator, key)
@@ -271,9 +369,19 @@ ALTER TABLE invoices_rebuilt RENAME TO invoices;
 /// Databases from before invoice keys: every invoice came in on the original key.
 const ADD_KEY_COLUMN: &str = "ALTER TABLE invoices ADD COLUMN key TEXT NOT NULL DEFAULT 'invoices'";
 const HAS_KEY_COLUMN: &str = "SELECT COUNT(*) FROM pragma_table_info('invoices') WHERE name = 'key'";
-/// Databases from 0.2.1 and before: their invoices count every payment.
-const ADD_BEFORE_HEIGHT: &str = "ALTER TABLE invoices ADD COLUMN before_height INTEGER";
-const HAS_BEFORE_HEIGHT: &str = "SELECT COUNT(*) FROM pragma_table_info('invoices') WHERE name = 'before_height'";
+/// Columns later versions added to `invoices`, each with the statement that
+/// adds it to an older database: 0.2.2 (`before_height`: their invoices count
+/// every payment) and 0.3.0 (address recycling: none of their invoices were
+/// made under the shield, none has a recycled address).
+const ADDED_COLUMNS: [(&str, &str); 3] = [
+    ("before_height", "ALTER TABLE invoices ADD COLUMN before_height INTEGER"),
+    (
+        "under_shield",
+        "ALTER TABLE invoices ADD COLUMN under_shield INTEGER NOT NULL DEFAULT 0",
+    ),
+    ("recycled_from", "ALTER TABLE invoices ADD COLUMN recycled_from TEXT"),
+];
+const HAS_COLUMN: &str = "SELECT COUNT(*) FROM pragma_table_info('invoices') WHERE name = ?1";
 const KEY_INDEX: &str = "CREATE INDEX IF NOT EXISTS invoices_key ON invoices(key)";
 const KEY_ROW_COLUMNS: &str =
     "id, label, description, color, name, public_invoicing, announce, created_at, created_by, archived_at";
@@ -354,6 +462,8 @@ fn row_to_invoice(r: &Row<'_>) -> rusqlite::Result<RawInvoice> {
             seq: r.get(13)?,
             prior_txids: Vec::new(),
             before_height: r.get(15)?,
+            under_shield: r.get(16)?,
+            recycled_from: r.get(17)?,
         },
         status,
         r.get(14)?,
@@ -405,6 +515,48 @@ fn operator_row(r: &Row<'_>) -> rusqlite::Result<OperatorRow> {
 
 fn bucket_row(r: &Row<'_>) -> rusqlite::Result<(u64, u64, u64)> {
     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+}
+
+/// Inside an insert: a free pool address (least recently used), else a
+/// fresh index, which joins the pool while it is smaller than `pool`.
+fn pooled_or_fresh(
+    tx: &Connection,
+    created_at: u64,
+    derive: &dyn Fn(u32) -> Result<String>,
+    pool: u32,
+) -> Result<(u32, String, Vec<String>)> {
+    let free: Option<(u32, String, String)> = if pool == 0 {
+        None
+    } else {
+        tx.query_row(
+            "SELECT idx, address, seen_txids FROM pool
+             WHERE busy = 0 AND idx IN (SELECT idx FROM pool WHERE retired = 0 ORDER BY idx LIMIT ?1)
+             ORDER BY last_used, idx LIMIT 1",
+            [pool],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+    };
+    if let Some((index, address, seen)) = free {
+        let taken = tx.execute(TAKE_POOLED, params![index, created_at]);
+        taken?;
+        return Ok((index, address, txids(&seen)?));
+    }
+    let index: u32 = tx.query_row(
+        "SELECT MAX(COALESCE((SELECT MAX(idx) + 1 FROM invoices), 0),
+                    COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?1), 0))",
+        [NEXT_INDEX],
+        |r| r.get(0),
+    )?;
+    let address = derive(index)?;
+    let next = (u64::from(index) + 1).to_string();
+    tx.execute(UPSERT_META, params![NEXT_INDEX, next])?;
+    let members: u32 = tx.query_row("SELECT COUNT(*) FROM pool WHERE retired = 0", [], |r| r.get(0))?;
+    if members < pool {
+        let joined = tx.execute(JOIN_POOL, params![index, address, created_at]);
+        joined?;
+    }
+    Ok((index, address, Vec::new()))
 }
 
 fn finish(raw: RawInvoice) -> Result<InvoiceRow> {
@@ -476,9 +628,11 @@ impl Db {
             tx.execute_batch(REBUILD)?;
             tx.commit()?;
         }
-        let has_before: bool = conn.query_row(HAS_BEFORE_HEIGHT, [], |r| r.get(0))?;
-        if !has_before {
-            conn.execute_batch(ADD_BEFORE_HEIGHT)?;
+        for (name, add) in ADDED_COLUMNS {
+            let has: bool = conn.query_row(HAS_COLUMN, [name], |r| r.get(0))?;
+            if !has {
+                conn.execute_batch(add)?;
+            }
         }
         conn.execute_batch(INDEXES)?;
         conn.execute_batch(KEY_INDEX)?;
@@ -510,52 +664,43 @@ impl Db {
         derive: &dyn Fn(u32) -> Result<String>,
         pool: u32,
     ) -> Result<InvoiceRow> {
+        self.insert_reusing(new, derive, pool, None)
+    }
+
+    /// [`Db::insert_pooled`], taking a recycled address first when `recycled`
+    /// allows one (see [`crate::recycle`]): the lowest one checked recently
+    /// enough, which leaves the queue in the same transaction.
+    pub fn insert_reusing(
+        &self,
+        new: &NewInvoice<'_>,
+        derive: &dyn Fn(u32) -> Result<String>,
+        pool: u32,
+        recycled: Option<Recycled>,
+    ) -> Result<InvoiceRow> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let free: Option<(u32, String, String)> = if pool == 0 {
-            None
-        } else {
-            tx.query_row(
-                "SELECT idx, address, seen_txids FROM pool
-                 WHERE busy = 0 AND idx IN (SELECT idx FROM pool WHERE retired = 0 ORDER BY idx LIMIT ?1)
-                 ORDER BY last_used, idx LIMIT 1",
-                [pool],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?
+        let taken: Option<(u32, String, String)> = match recycled {
+            Some(r) => tx
+                .query_row(TAKE_RECYCLED, params![r.checked_since, r.spam, r.unpaid], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .optional()?,
+            None => None,
         };
-        let (index, address, prior) = match free {
-            Some((index, address, seen)) => {
-                tx.execute(
-                    "UPDATE pool SET busy = 1, last_used = ?2 WHERE idx = ?1",
-                    params![index, new.created_at],
-                )?;
-                (index, address, txids(&seen)?)
+        let (index, address, prior, recycled_from) = match taken {
+            Some((index, address, from)) => {
+                tx.execute("DELETE FROM recycle WHERE idx = ?1", [index])?;
+                (index, address, Vec::new(), Some(from))
             }
             None => {
-                let index: u32 = tx.query_row(
-                    "SELECT MAX(COALESCE((SELECT MAX(idx) + 1 FROM invoices), 0),
-                                COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?1), 0))",
-                    [NEXT_INDEX],
-                    |r| r.get(0),
-                )?;
-                let address = derive(index)?;
-                let next = (u64::from(index) + 1).to_string();
-                tx.execute(UPSERT_META, params![NEXT_INDEX, next])?;
-                let members: u32 = tx.query_row("SELECT COUNT(*) FROM pool WHERE retired = 0", [], |r| r.get(0))?;
-                if members < pool {
-                    tx.execute(
-                        "INSERT INTO pool (idx, address, last_used, busy) VALUES (?1, ?2, ?3, 1)",
-                        params![index, address, new.created_at],
-                    )?;
-                }
-                (index, address, Vec::new())
+                let (index, address, prior) = pooled_or_fresh(&tx, new.created_at, derive, pool)?;
+                (index, address, prior, None)
             }
         };
         tx.execute(
             "INSERT INTO invoices (id, idx, address, amount_sat, memo, status, created_at, expires_at, creator, key,
-                                   prior_txids, before_height)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, ?10, ?11)",
+                                   prior_txids, before_height, under_shield, recycled_from)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 new.id,
                 index,
@@ -567,7 +712,9 @@ impl Db {
                 new.creator,
                 new.key,
                 txids_json(&prior),
-                new.before_height
+                new.before_height,
+                new.under_shield,
+                recycled_from
             ],
         )?;
         let seq: u32 = tx.query_row("SELECT last_insert_rowid()", [], |r| r.get(0))?;
@@ -589,7 +736,90 @@ impl Db {
             seq,
             prior_txids: prior,
             before_height: new.before_height,
+            under_shield: new.under_shield,
+            recycled_from,
         })
+    }
+
+    /// Queue for recycling the addresses whose invoices all expired at or
+    /// before `cutoff`, unpaid, since the last time this rule looked
+    /// (`spam`: only addresses every invoice of which was made under the
+    /// shield). Pool addresses and ones queued before are left alone.
+    /// Returns how many were queued.
+    pub fn recycle_enqueue(&self, rule: Rule, cutoff: u64, now: u64) -> Result<usize> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let mark = format!("recycle_mark_{}", rule.as_str());
+        let since: Option<String> = tx
+            .query_row("SELECT value FROM meta WHERE key = ?1", [&mark], |r| r.get(0))
+            .optional()?;
+        let since: i64 = since.and_then(|v| v.parse().ok()).unwrap_or(-1);
+        let queued = tx.execute(ENQUEUE, params![rule.as_str(), cutoff, now, since])?;
+        // The mark never passes an invoice the poller has not settled yet: one
+        // still pending or detected at its expiry may still turn out unpaid.
+        let open: Option<i64> = tx.query_row(STILL_OPEN, params![since, cutoff], |r| r.get(0))?;
+        let to = open.map_or(cutoff as i64, |e| e - 1).max(since).max(0);
+        tx.execute(UPSERT_META, params![mark, to.to_string()])?;
+        tx.commit()?;
+        Ok(queued)
+    }
+
+    /// The lowest queued addresses of the rules that are on, at most `limit`.
+    pub fn recycle_candidates(&self, spam: bool, unpaid: bool, limit: u32) -> Result<Vec<(u32, String)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT idx, address FROM recycle
+             WHERE dropped = 0 AND ((rule = 'spam' AND ?1) OR (rule = 'unpaid' AND ?2))
+             ORDER BY idx LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![spam, unpaid, limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// A queued address had no history when looked at, at `at`.
+    pub fn recycle_checked(&self, idx: u32, at: u64) -> Result<()> {
+        self.lock()
+            .execute("UPDATE recycle SET checked_at = ?2 WHERE idx = ?1", params![idx, at])?;
+        Ok(())
+    }
+
+    /// A queued address has history: it is never handed out again. Returns
+    /// the invoice that gave it back.
+    pub fn recycle_drop(&self, idx: u32) -> Result<String> {
+        let conn = self.lock();
+        conn.execute("UPDATE recycle SET dropped = 1 WHERE idx = ?1", [idx])?;
+        Ok(conn.query_row("SELECT from_id FROM recycle WHERE idx = ?1", [idx], |r| r.get(0))?)
+    }
+
+    /// How recycling went: addresses handed out again, waiting, checked at
+    /// or after `checked_since` (none: nothing counts as checked), dropped.
+    pub fn recycle_counts(&self, checked_since: Option<u64>) -> Result<RecycleCounts> {
+        let conn = self.lock();
+        let handed_out = conn.query_row(HANDED_OUT, [], |r| r.get(0))?;
+        let since = checked_since.map_or(i64::MAX, |t| t as i64);
+        let (queued, armed, dropped) =
+            conn.query_row(RECYCLE_COUNTS, [since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(RecycleCounts {
+            handed_out,
+            queued,
+            armed,
+            dropped,
+        })
+    }
+
+    /// Every invoice on index `idx`, oldest first, and its place in the
+    /// recycling queue: rule, last check, dropped.
+    pub fn address_story(&self, idx: u32) -> Result<(Vec<InvoiceRow>, Option<QueuedRow>)> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&format!("SELECT {COLUMNS} FROM invoices WHERE idx = ?1 ORDER BY rowid"))?;
+        let mut invoices = Vec::new();
+        for r in stmt.query_map([idx], row_to_invoice)? {
+            invoices.push(finish(r?)?);
+        }
+        let queued = conn
+            .query_row(STORY_QUEUED, [idx], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        Ok((invoices, queued))
     }
 
     /// Pool addresses whose invoices are all over and past the late-payment
@@ -1105,6 +1335,7 @@ mod tests {
             creator: "c",
             key: "invoices",
             before_height: None,
+            under_shield: false,
         }
     }
 

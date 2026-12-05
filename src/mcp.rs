@@ -26,6 +26,7 @@ use crate::manage::{
     NetworkView, RemoveOperatorParams, Series, SeriesParams, SettingsView, UpdateNetworkParams, UpdateSettingsParams,
     WipeParams, WipeResult,
 };
+use crate::recycletools::{AddressStory, AddressStoryParams, RecycleView, UpdateRecyclingParams};
 use crate::service::{
     CreateInvoiceParams, GetInvoiceParams, Info, Invoice, InvoiceList, ListInvoicesParams, Service, Stats,
 };
@@ -427,6 +428,50 @@ impl PayServer {
     ) -> Result<Json<ShieldView>, ErrorData> {
         let c = caller_from(&ctx.extensions);
         self.svc.update_address_pool(&c, p).map(Json).map_err(rpc_error)
+    }
+
+    #[tool(
+        name = "get_address_recycling",
+        description = "Operators only: address recycling's settings and counts. Addresses nobody ever paid go to \
+                       later invoices: those of invoices made while the spam shield was up (on by default), and \
+                       optionally those of every unpaid invoice, after a quarantine."
+    )]
+    async fn tool_get_address_recycling(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<RecycleView>, ErrorData> {
+        let c = caller_from(&ctx.extensions);
+        self.svc.get_address_recycling(&c).map(Json).map_err(rpc_error)
+    }
+
+    #[tool(
+        name = "update_address_recycling",
+        description = "Operators only: turn recycling of spam addresses or of every unpaid address on or off. \
+                       Recycling every unpaid address means a payment that comes more than the late grace and the \
+                       quarantine late counts toward a later invoice; turning it on needs acknowledge: \
+                       \"late-payments-may-count-for-later-orders\"."
+    )]
+    async fn tool_update_address_recycling(
+        &self,
+        Parameters(p): Parameters<UpdateRecyclingParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<RecycleView>, ErrorData> {
+        let c = caller_from(&ctx.extensions);
+        self.svc.update_address_recycling(&c, p).map(Json).map_err(rpc_error)
+    }
+
+    #[tool(
+        name = "get_address_story",
+        description = "Operators only: every invoice an address (by index) was given to, oldest first, and its place \
+                       in the recycling queue."
+    )]
+    async fn tool_get_address_story(
+        &self,
+        Parameters(p): Parameters<AddressStoryParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<AddressStory>, ErrorData> {
+        let c = caller_from(&ctx.extensions);
+        self.svc.get_address_story(&c, p).map(Json).map_err(rpc_error)
     }
 
     #[tool(name = "get_audit_log", description = "Operators only: recent operator actions.")]

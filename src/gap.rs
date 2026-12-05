@@ -84,6 +84,7 @@ mod tests {
                 creator: "c",
                 key: "invoices",
                 before_height: None,
+                under_shield: false,
             };
             db.insert(&new, &|i| Ok(format!("addr{i}"))).unwrap();
         }

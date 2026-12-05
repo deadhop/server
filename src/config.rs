@@ -89,6 +89,8 @@ pub struct Config {
     pub proxy_locked: bool,
     /// The spam shield and the address pool, as the environment set them.
     pub shield: crate::shieldsettings::ShieldSettings,
+    /// Address recycling, as the environment set it.
+    pub recycle: crate::recycle::RecycleSettings,
 }
 
 /// Hard upper bound for any invoice amount: the bitcoin supply cap.
@@ -415,6 +417,7 @@ impl Config {
             legacy_proxies,
             proxy_locked: flag("DEADHOP_PROXY_LOCKED", false)?,
             shield: crate::shieldsettings::ShieldSettings::from_lookup(&get)?,
+            recycle: crate::recycle::RecycleSettings::from_lookup(&get)?,
         })
     }
 }

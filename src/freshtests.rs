@@ -35,6 +35,8 @@ fn row(before_height: Option<u32>, prior: &[&str]) -> InvoiceRow {
         seq: 1,
         prior_txids: prior.iter().map(|t| t.to_string()).collect(),
         before_height,
+        under_shield: false,
+        recycled_from: None,
     }
 }
 
