@@ -615,7 +615,12 @@ async fn supervise(
                     links.extend(next);
                 }
                 if moved {
-                    live = relay_setup(&svc);
+                    // `live` stays as it was: a move changes routes, not
+                    // relays. Relays saved during the pause above are not
+                    // live yet, even if a key was just connected with them:
+                    // the restart they scheduled must still find them new,
+                    // check them and go back if they do not connect
+                    // (deadhop/server#23).
                     svc.restarted();
                     last_connected = tokio::time::Instant::now();
                     tracing::info!(connected = links.len(), "relay connections moved");
@@ -1558,16 +1563,18 @@ mod tests {
 
         // The customer pays; the monitor notices on its own.
         s.fake.pay(&script_of(&address), 25_000, 0);
+        // The body runs at least once and the loop ends on its condition, so
+        // every line runs however soon the monitor notices: the coverage gate
+        // does not depend on timing (no branch is taken only on a slow run).
         let mut status = String::new();
-        for _ in 0..50 {
+        let mut tries = 0;
+        while status != "detected" && tries < 50 {
+            tries += 1;
+            tokio::time::sleep(Duration::from_millis(100)).await;
             status = call(&admin, "get_invoice", json!({"id": id})).await.unwrap()["status"]
                 .as_str()
                 .unwrap()
                 .to_string();
-            if status == "detected" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert_eq!(status, "detected");
 
