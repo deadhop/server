@@ -1461,6 +1461,8 @@ mod tests {
                 "control_service",
                 "create_invoice",
                 "get_address_gap",
+                "get_address_recycling",
+                "get_address_story",
                 "get_audit_log",
                 "get_health",
                 "get_info",
@@ -1481,6 +1483,7 @@ mod tests {
                 "resolve_i2p_name",
                 "restore_invoice_key",
                 "update_address_pool",
+                "update_address_recycling",
                 "update_invoice_key",
                 "update_network",
                 "update_settings",
@@ -1524,6 +1527,23 @@ mod tests {
             gap,
             json!({"addresses_created": 0, "paid_addresses": 0, "last_paid_index": null, "gap_limit_needed": 1})
         );
+        let recycling = call(&admin, "get_address_recycling", json!({})).await.unwrap();
+        assert_eq!(
+            (
+                recycling["settings"]["spam"].clone(),
+                recycling["counts"]["handed_out"].clone()
+            ),
+            (json!(true), json!(0))
+        );
+        let off = call(&admin, "update_address_recycling", json!({"spam": false}))
+            .await
+            .unwrap();
+        assert_eq!(off["settings"]["spam"], json!(false));
+        call(&admin, "update_address_recycling", json!({"spam": true}))
+            .await
+            .unwrap();
+        let story = call(&admin, "get_address_story", json!({"index": 0})).await.unwrap();
+        assert_eq!(story, json!({"invoices": [], "queued": null}));
 
         let inv = call(
             &admin,

@@ -1,4 +1,4 @@
-//! Behaviour of the spam shield, checks, the address pool and the gap limit, written as
+//! Behaviour of the spam shield, checks, the address pool, the gap limit and recycling, written as
 //! scenarios (`tests/features/*.feature`). The steps drive the real service
 //! with a fake clock and a fake Electrum server.
 
@@ -45,6 +45,10 @@ struct Shop {
     paid: Option<Invoice>,
     newer: Option<Invoice>,
     refusal: Option<String>,
+    /// Recycle every unpaid address (`DEADHOP_RECYCLE_UNPAID`).
+    recycle_unpaid: bool,
+    /// The invoice whose address may be recycled.
+    first: Option<Invoice>,
 }
 
 impl fmt::Debug for Shop {
@@ -78,6 +82,8 @@ impl Shop {
             paid: None,
             newer: None,
             refusal: None,
+            recycle_unpaid: false,
+            first: None,
         }
     }
 
@@ -101,6 +107,8 @@ impl Shop {
             ("DEADHOP_SHIELD_WORK_BITS", "16".to_string()),
             ("DEADHOP_ADDRESS_POOL", pool),
             ("DEADHOP_ADDRESS_POOL_ACK", POOL_ACK.to_string()),
+            ("DEADHOP_RECYCLE_UNPAID", self.recycle_unpaid.to_string()),
+            ("DEADHOP_RECYCLE_UNPAID_ACK", deadhop::recycle::UNPAID_ACK.to_string()),
         ];
         let cfg = Config::from_lookup(|k| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())).unwrap();
         let db = Db::open_in_memory().unwrap();
@@ -119,6 +127,7 @@ impl Shop {
                     creator: "past",
                     key: "invoices",
                     before_height: None,
+                    under_shield: false,
                 };
                 db.insert(&new, &|i| Ok(format!("addr{i}"))).unwrap();
                 // Long over: the poller marked them expired then.
@@ -564,6 +573,78 @@ async fn gap_needed(w: &mut Shop, n: u32) {
     let svc = w.svc().await;
     let caller = w.caller(&w.admin.clone(), 0);
     assert_eq!(svc.get_address_gap(&caller).unwrap().gap_limit_needed, n);
+}
+
+// --- address recycling ---
+
+#[given("every unpaid address is recycled")]
+fn recycle_unpaid(w: &mut Shop) {
+    w.recycle_unpaid = true;
+}
+
+#[given(expr = "an invoice for {int} sats was made and never paid")]
+async fn never_paid_one(w: &mut Shop, sats: u64) {
+    let inv = w.operator_invoice(sats).await;
+    w.first = Some(inv);
+}
+
+#[when("that invoice expires unpaid")]
+async fn expires_unpaid(w: &mut Shop) {
+    let inv = match w.last.take() {
+        Some(Ok(inv)) => inv,
+        other => panic!("expected an invoice, got {other:?}"),
+    };
+    w.now.store(inv.expires_at + 1, Ordering::SeqCst);
+    w.first = Some(inv);
+    w.poll().await;
+}
+
+#[when(expr = "the grace and {int} days have passed since it expired")]
+async fn grace_and_days(w: &mut Shop, days: u64) {
+    let expired = w.first.as_ref().unwrap().expires_at;
+    w.now.store(expired + GRACE + days * 86_400, Ordering::SeqCst);
+    w.poll().await;
+}
+
+#[when(expr = "someone pays {int} sats to the first invoice's address")]
+async fn pays_first(w: &mut Shop, sats: u64) {
+    let address = w.first.as_ref().unwrap().address.clone();
+    w.pay(&address, sats, 0);
+}
+
+#[when("the chain cannot be reached for a poll")]
+async fn chain_down(w: &mut Shop) {
+    let svc = w.svc().await;
+    let fake = w.fake.as_ref().unwrap();
+    fake.set(|s| s.error_on.insert("blockchain.headers.subscribe".into()));
+    assert!(svc.poll_once().await.is_err());
+    fake.set(|s| s.error_on.clear());
+}
+
+#[then("the new invoice has the first invoice's address")]
+fn has_first_address(w: &mut Shop) {
+    assert_eq!(w.newer.as_ref().unwrap().address, w.first.as_ref().unwrap().address);
+}
+
+#[then("the new invoice has a fresh address")]
+fn has_fresh_address(w: &mut Shop) {
+    assert_ne!(w.newer.as_ref().unwrap().address, w.first.as_ref().unwrap().address);
+}
+
+#[then("the address's story names the first invoice")]
+async fn story_names_first(w: &mut Shop) {
+    let svc = w.svc().await;
+    let caller = w.caller(&w.admin.clone(), 0);
+    let address = w.newer.as_ref().unwrap().address.clone();
+    let index = (0..100)
+        .find(|i| w.wallet.address(*i).unwrap().to_string() == address)
+        .unwrap();
+    let story = svc
+        .get_address_story(&caller, deadhop::recycletools::AddressStoryParams { index })
+        .unwrap();
+    let first = w.first.as_ref().unwrap().id.clone();
+    assert_eq!(story.invoices[0].id, first);
+    assert_eq!(story.invoices[1].recycled_from.as_ref(), Some(&first));
 }
 
 #[tokio::main]

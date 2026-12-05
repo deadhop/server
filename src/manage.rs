@@ -1235,6 +1235,18 @@ pub(crate) mod tests {
         );
         assert_eq!(code(r.svc.get_settings(&s)), "unauthorized");
         assert_eq!(code(r.svc.get_address_gap(&s)), "unauthorized");
+        assert_eq!(code(r.svc.get_address_recycling(&s)), "unauthorized");
+        assert_eq!(
+            code(r.svc.update_address_recycling(&s, Default::default())),
+            "unauthorized"
+        );
+        assert_eq!(
+            code(
+                r.svc
+                    .get_address_story(&s, crate::recycletools::AddressStoryParams { index: 0 })
+            ),
+            "unauthorized"
+        );
         assert_eq!(
             code(r.svc.update_settings(&s, patch(serde_json::json!({})))),
             "unauthorized"
