@@ -212,6 +212,9 @@ const ENQUEUE: &str = "INSERT INTO recycle (idx, address, from_id, rule, queued_
            AND (j.status <> 'expired' OR j.received_sat > 0 OR j.confirmed_sat > 0 OR j.expires_at > ?2
                 OR (?1 = 'spam' AND j.under_shield = 0)))
        GROUP BY i.idx)";
+/// The earliest expiry in (?1, ?2] of an invoice that is not settled yet.
+const STILL_OPEN: &str =
+    "SELECT MIN(expires_at) FROM invoices WHERE status IN ('pending', 'detected') AND expires_at > ?1 AND expires_at <= ?2";
 /// Invoices that got a recycled address.
 const HANDED_OUT: &str = "SELECT COUNT(*) FROM invoices WHERE recycled_from IS NOT NULL";
 /// Waiting, checked at or after ?1, dropped.
@@ -752,7 +755,11 @@ impl Db {
             .optional()?;
         let since: i64 = since.and_then(|v| v.parse().ok()).unwrap_or(-1);
         let queued = tx.execute(ENQUEUE, params![rule.as_str(), cutoff, now, since])?;
-        tx.execute(UPSERT_META, params![mark, cutoff.max(since.max(0) as u64).to_string()])?;
+        // The mark never passes an invoice the poller has not settled yet: one
+        // still pending or detected at its expiry may still turn out unpaid.
+        let open: Option<i64> = tx.query_row(STILL_OPEN, params![since, cutoff], |r| r.get(0))?;
+        let to = open.map_or(cutoff as i64, |e| e - 1).max(since).max(0);
+        tx.execute(UPSERT_META, params![mark, to.to_string()])?;
         tx.commit()?;
         Ok(queued)
     }

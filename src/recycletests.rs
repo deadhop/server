@@ -155,6 +155,27 @@ fn which_addresses_are_queued() {
 }
 
 #[test]
+fn an_invoice_the_poller_has_not_settled_yet_is_queued_later() {
+    // With no late grace, the cut-off can reach an invoice in the very second
+    // it expires, before a poll has marked it expired.
+    let db = Db::open_in_memory().unwrap();
+    let e = T0 + HOUR;
+    invoice(&db, "a", true, e);
+    assert_eq!(db.recycle_enqueue(Rule::Spam, e, e).unwrap(), 0, "still pending");
+    expire(&db, "a");
+    assert_eq!(
+        db.recycle_enqueue(Rule::Spam, e, e + 1).unwrap(),
+        1,
+        "the mark waited for it"
+    );
+    // Settled, the mark moves on: the same window is not looked at again.
+    invoice(&db, "b", true, e + 5);
+    expire(&db, "b");
+    assert_eq!(db.recycle_enqueue(Rule::Spam, e + 10, e + 10).unwrap(), 1);
+    assert_eq!(db.recycle_enqueue(Rule::Spam, e + 10, e + 11).unwrap(), 0);
+}
+
+#[test]
 fn a_new_invoice_takes_the_lowest_address_checked_recently() {
     let db = Db::open_in_memory().unwrap();
     let e = T0 + HOUR;
