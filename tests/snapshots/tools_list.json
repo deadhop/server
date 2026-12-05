@@ -1577,6 +1577,250 @@
     }
   },
   {
+    "description": "Operators only: address recycling's settings and counts. Addresses nobody ever paid go to later invoices: those of invoices made while the spam shield was up (on by default), and optionally those of every unpaid invoice, after a quarantine.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "get_address_recycling",
+    "outputSchema": {
+      "$defs": {
+        "RecycleCounts": {
+          "description": "How recycling went (see [`Db::recycle_counts`]).",
+          "properties": {
+            "armed": {
+              "description": "Of those, the ones found without history in the latest check.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "dropped": {
+              "description": "Addresses that got a payment while waiting: never handed out again.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "handed_out": {
+              "description": "Invoices that got a recycled address.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "queued": {
+              "description": "Addresses waiting to be handed out again.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "handed_out",
+            "queued",
+            "armed",
+            "dropped"
+          ],
+          "type": "object"
+        },
+        "RecycleSettings": {
+          "description": "The recycling settings.",
+          "properties": {
+            "quarantine_secs": {
+              "description": "For `unpaid`: seconds after the late grace before an address goes out again.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "spam": {
+              "description": "Recycle the addresses of invoices made while the shield was up, never paid.",
+              "type": "boolean"
+            },
+            "unpaid": {
+              "description": "Recycle the address of any invoice never paid, after the quarantine.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "spam",
+            "unpaid",
+            "quarantine_secs"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/RecycleCounts"
+        },
+        "defaults": {
+          "$ref": "#/$defs/RecycleSettings",
+          "description": "The environment's settings."
+        },
+        "settings": {
+          "$ref": "#/$defs/RecycleSettings",
+          "description": "The settings in effect."
+        }
+      },
+      "required": [
+        "settings",
+        "defaults",
+        "counts"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Operators only: every invoice an address (by index) was given to, oldest first, and its place in the recycling queue.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "description": "The address's derivation index.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index"
+      ],
+      "type": "object"
+    },
+    "name": "get_address_story",
+    "outputSchema": {
+      "$defs": {
+        "QueuedView": {
+          "description": "The address's place in the recycling queue.",
+          "properties": {
+            "checked_at": {
+              "description": "When it was last found without history.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "dropped": {
+              "description": "It got a payment while waiting: it is never handed out again.",
+              "type": "boolean"
+            },
+            "rule": {
+              "description": "`spam` or `unpaid`: the rule that queued it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "rule",
+            "checked_at",
+            "dropped"
+          ],
+          "type": "object"
+        },
+        "Status": {
+          "description": "Invoice lifecycle state.",
+          "oneOf": [
+            {
+              "const": "pending",
+              "description": "Waiting for payment.",
+              "type": "string"
+            },
+            {
+              "const": "detected",
+              "description": "Full amount seen, not yet sufficiently confirmed.",
+              "type": "string"
+            },
+            {
+              "const": "confirmed",
+              "description": "Full amount confirmed. Terminal.",
+              "type": "string"
+            },
+            {
+              "const": "expired",
+              "description": "Lifetime ended without full payment.",
+              "type": "string"
+            }
+          ]
+        },
+        "StoryInvoice": {
+          "description": "One invoice an address was given to.",
+          "properties": {
+            "amount_sat": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "created_at": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "expires_at": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "received_sat": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "recycled_from": {
+              "description": "The invoice that had the address before this one, when it was recycled.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "$ref": "#/$defs/Status"
+            }
+          },
+          "required": [
+            "id",
+            "amount_sat",
+            "status",
+            "received_sat",
+            "created_at",
+            "expires_at",
+            "recycled_from"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "invoices": {
+          "description": "Every invoice the address was given to, oldest first.",
+          "items": {
+            "$ref": "#/$defs/StoryInvoice"
+          },
+          "type": "array"
+        },
+        "queued": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueuedView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its place in the recycling queue, if it is there."
+        }
+      },
+      "required": [
+        "invoices",
+        "queued"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "description": "Operators only: recent operator actions.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7034,6 +7278,126 @@
         "settings",
         "defaults",
         "pool"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Operators only: turn recycling of spam addresses or of every unpaid address on or off. Recycling every unpaid address means a payment that comes more than the late grace and the quarantine late counts toward a later invoice; turning it on needs acknowledge: \"late-payments-may-count-for-later-orders\".",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "acknowledge": {
+          "default": null,
+          "description": "Needed to turn `unpaid` on: \"late-payments-may-count-for-later-orders\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "spam": {
+          "default": null,
+          "description": "Recycle the addresses of invoices made while the shield was up, never paid.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "unpaid": {
+          "default": null,
+          "description": "Recycle the address of any invoice never paid, after the quarantine.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "update_address_recycling",
+    "outputSchema": {
+      "$defs": {
+        "RecycleCounts": {
+          "description": "How recycling went (see [`Db::recycle_counts`]).",
+          "properties": {
+            "armed": {
+              "description": "Of those, the ones found without history in the latest check.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "dropped": {
+              "description": "Addresses that got a payment while waiting: never handed out again.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "handed_out": {
+              "description": "Invoices that got a recycled address.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "queued": {
+              "description": "Addresses waiting to be handed out again.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "handed_out",
+            "queued",
+            "armed",
+            "dropped"
+          ],
+          "type": "object"
+        },
+        "RecycleSettings": {
+          "description": "The recycling settings.",
+          "properties": {
+            "quarantine_secs": {
+              "description": "For `unpaid`: seconds after the late grace before an address goes out again.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "spam": {
+              "description": "Recycle the addresses of invoices made while the shield was up, never paid.",
+              "type": "boolean"
+            },
+            "unpaid": {
+              "description": "Recycle the address of any invoice never paid, after the quarantine.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "spam",
+            "unpaid",
+            "quarantine_secs"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/RecycleCounts"
+        },
+        "defaults": {
+          "$ref": "#/$defs/RecycleSettings",
+          "description": "The environment's settings."
+        },
+        "settings": {
+          "$ref": "#/$defs/RecycleSettings",
+          "description": "The settings in effect."
+        }
+      },
+      "required": [
+        "settings",
+        "defaults",
+        "counts"
       ],
       "type": "object"
     }

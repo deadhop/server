@@ -273,6 +273,10 @@ pub struct Service {
     shield_key: RwLock<ShieldKey>,
     /// Keys that passed a check recently.
     passes: Mutex<Passes>,
+    /// Address recycling settings: the environment's plus stored overrides.
+    pub(crate) recycle_settings: RwLock<crate::recycle::RecycleSettings>,
+    /// When the queue of recycled addresses was last found without history.
+    pub(crate) recycle_fresh: Mutex<Option<u64>>,
 }
 
 impl std::ops::Deref for Service {
@@ -461,7 +465,20 @@ impl Service {
                 db.count_created_since(now.saturating_sub(7 * DAY_SECS))? as f64 / 168.0,
             ),
         };
+        let recycle_settings = db
+            .meta_get(crate::recycle::META_RECYCLE_SETTINGS)?
+            .map_or(cfg.recycle, |json| {
+                match serde_json::from_str::<crate::recycle::RecyclePatch>(&json) {
+                    Ok(p) => p.apply(&cfg.recycle),
+                    Err(e) => {
+                        tracing::warn!("saved recycling settings were not applied: {e}");
+                        cfg.recycle
+                    }
+                }
+            });
         let svc = Service {
+            recycle_settings: RwLock::new(recycle_settings),
+            recycle_fresh: Mutex::new(None),
             shield: Mutex::new(shield),
             shield_settings: RwLock::new(shield_settings),
             shield_key: RwLock::new(ShieldKey::generate()),
@@ -850,6 +867,9 @@ impl Service {
             .as_ref()
             .ok_or_else(|| Error::Pow("request event unavailable".into()))?;
         let shield = self.shield_settings();
+        // Public invoices admitted while the shield is up may give their
+        // address back if nobody pays them (see `recycle`).
+        let mut under_shield = false;
         if admin {
             self.accept_request(event, pubkey, now, admin)?;
         } else {
@@ -871,7 +891,7 @@ impl Service {
                 }
                 self.accept_request(event, pubkey, now, admin)?;
             } else {
-                self.admit_checked(event, pubkey, now, p.challenge.as_ref(), &shield, s.pow_bits)?;
+                under_shield = self.admit_checked(event, pubkey, now, p.challenge.as_ref(), &shield, s.pow_bits)?;
             }
         }
 
@@ -879,7 +899,7 @@ impl Service {
         // Without OS randomness invoice ids would be guessable; never continue.
         getrandom::getrandom(&mut raw).expect("operating system randomness is available");
         let id = hex::encode(raw);
-        let row = self.db.insert_pooled(
+        let row = self.db.insert_reusing(
             &NewInvoice {
                 id: &id,
                 amount_sat: p.amount_sat,
@@ -889,9 +909,11 @@ impl Service {
                 creator: pubkey,
                 key: &key,
                 before_height: crate::fresh::before_height(self.last_tip()),
+                under_shield,
             },
             &|index| Ok(self.wallet.address(index)?.to_string()),
             shield.address_pool,
+            self.recycled_take(),
         )?;
         Ok(self.view(row))
     }
@@ -900,7 +922,8 @@ impl Service {
     /// verified first, so every check issued costs valid work. Unchecked, it
     /// spends the creation budget; past that budget, while the shield is up,
     /// or always in mode `always`, it needs a pass or a passed check. A
-    /// request that gets a challenge uses its event up.
+    /// request that gets a challenge uses its event up. Returns whether the
+    /// shield was up.
     fn admit_checked(
         &self,
         event: &Event,
@@ -909,7 +932,7 @@ impl Service {
         answer: Option<&ChallengeAnswer>,
         shield: &ShieldSettings,
         pow_bits: u8,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         self.pow.verify(event, pubkey, now, false)?;
         let up = {
             let mut sh = self.lock_shield();
@@ -944,7 +967,8 @@ impl Service {
             self.lock_shield().admitted(now);
         }
         self.pow.remember(event, now)?;
-        self.remember_event(event, now)
+        self.remember_event(event, now)?;
+        Ok(up)
     }
 
     /// Check an answer to a challenge, spending its token whatever the
@@ -1145,6 +1169,11 @@ impl Service {
             if let Err(e) = self.check_ahead().await {
                 tracing::debug!(error = %e, "could not look at the next addresses");
             }
+            if let Err(e) = self.recycle_step().await {
+                tracing::warn!(error = %e, "could not check the addresses waiting to be recycled");
+            }
+        } else {
+            self.recycle_unchecked();
         }
         let mut h = self
             .chain_state
@@ -2214,6 +2243,7 @@ pub(crate) mod tests {
             creator: "x",
             key: "invoices",
             before_height: None,
+            under_shield: false,
         };
         r.svc.db.insert(&broken, &|_| Ok("not-an-address".into())).unwrap();
         assert!(r.svc.poll_once().await.is_err());
