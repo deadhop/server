@@ -615,7 +615,12 @@ async fn supervise(
                     links.extend(next);
                 }
                 if moved {
-                    live = relay_setup(&svc);
+                    // `live` stays as it was: a move changes routes, not
+                    // relays. Relays saved during the pause above are not
+                    // live yet, even if a key was just connected with them:
+                    // the restart they scheduled must still find them new,
+                    // check them and go back if they do not connect
+                    // (deadhop/server#23).
                     svc.restarted();
                     last_connected = tokio::time::Instant::now();
                     tracing::info!(connected = links.len(), "relay connections moved");
