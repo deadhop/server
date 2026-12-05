@@ -1563,8 +1563,11 @@ mod tests {
 
         // The customer pays; the monitor notices on its own.
         s.fake.pay(&script_of(&address), 25_000, 0);
+        // Wait first, then look: every line runs however soon the monitor
+        // notices, so the coverage gate does not depend on timing.
         let mut status = String::new();
         for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
             status = call(&admin, "get_invoice", json!({"id": id})).await.unwrap()["status"]
                 .as_str()
                 .unwrap()
@@ -1572,7 +1575,6 @@ mod tests {
             if status == "detected" {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert_eq!(status, "detected");
 
