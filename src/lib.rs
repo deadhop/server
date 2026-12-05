@@ -26,6 +26,10 @@ pub mod privacy;
 pub mod proxypool;
 pub mod puzzle;
 pub mod ratelimit;
+pub mod recycle;
+#[cfg(test)]
+mod recycletests;
+pub mod recycletools;
 pub mod relay;
 pub mod relayhealth;
 pub mod routes;
