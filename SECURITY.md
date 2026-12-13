@@ -42,15 +42,15 @@ Not done: an independent review of the remote-management code added on 2026-11-1
 (`contextvm-sdk`, `rmcp`, `nostr-sdk`, `rusqlite`, `bitcoin`), or testing on mainnet at
 volume. On mainnet it has so far been run only by its maintainer, with small real payments
 (by 2026-12-01: invoices created and one payment of 16,335 sats received). Treat this as a
-careful first review, not a certification.
+careful first review. It is not a certification.
 
 ## What is being protected
 
-1. **Funds.** Payments must reach addresses only the merchant can spend from.
-2. **Accounting.** An invoice is `confirmed` only if the full amount really is confirmed.
-3. **Availability.** Honest customers can create and pay invoices; payments are noticed.
-4. **Privacy.** Invoice contents and the service's network location stay private.
-5. **Keys.** The service's Nostr key, and the operator's.
+1. Funds. Payments must reach addresses only the merchant can spend from.
+2. Accounting. An invoice is `confirmed` only if the full amount really is confirmed.
+3. Availability. Honest customers can create and pay invoices, and payments are noticed.
+4. Privacy. Invoice contents and the service's network location stay private.
+5. Keys. The service's Nostr key, and the operator's.
 
 ## Who might attack, and what they can do
 
@@ -65,38 +65,38 @@ careful first review, not a certification.
 
 ## The hypothesis, claim by claim
 
-**"Attackers have no IP or obvious attack surface."** Mostly true. There is no listening
+The claim "attackers have no IP or obvious attack surface" is mostly true. There is no listening
 socket and nothing to port-scan. The surface that remains is the request handler, reachable
 by anyone who knows the public key. That handler takes nineteen typed tools (fourteen of them operator-only); every parameter
 struct rejects unknown fields, every SQL statement is parameterised, and internal error
 text never reaches callers.
 
-**"Relays act as an implicit proxy."** True, with two caveats. A relay learns the service's
+"Relays act as an implicit proxy" is true, with two caveats. A relay learns the service's
 IP address unless the service connects through a VPN or Tor. And a relay can deny service
 by dropping events, so use more than one and prefer relays you control.
 
-**"A VPN makes locating the service hard for most attackers."** Reasonable. The relay sees
+"A VPN makes locating the service hard for most attackers" is reasonable. The relay sees
 the VPN exit. A party that can observe both the VPN provider's traffic and the relay's can
 correlate timing; that is the nation-state case the hypothesis already concedes. Note that
 the Electrum connection should stay on the local machine or a private network regardless.
 
-**"Strictly typed, validated responses greatly reduce injection."** Confirmed in both
+"Strictly typed, validated responses greatly reduce injection" is confirmed in both
 directions. The dashboard validates every response against strict schemas, renders
 server-supplied strings only as text, builds the QR code from a module matrix rather than
 injected markup, and re-derives the `bitcoin:` link from the validated address and amount,
 so it cannot become a different scheme or carry a different address. It also checks that an
 answer is about the invoice and amount that were asked for.
 
-**"Proof of work slows DDoS and sybil attacks."** Partly. It works as designed for what it
+"Proof of work slows DDoS and sybil attacks" is partly true. It works as designed for what it
 is attached to (creating invoices), and it is bound to the caller's key, to this service
-and to a single use. Two limits:
+and to a single use. It has two limits.
 
 - It does not protect the layer below. Before the service can check any proof of work it
   has to download and decrypt the event. Flooding protection for that layer belongs on the
   relay (rate limits, NIP-42 authentication, NIP-13 minimum difficulty), which is another
   reason to run your own.
 - At the default 20 bits a request costs about a second in a browser and a few
-  milliseconds on native hardware. It is a speed bump, not a wall. See "Open risks".
+  milliseconds on native hardware. It slows an attacker down without stopping one. See "Open risks".
 
 ## Findings and their status
 
@@ -155,50 +155,51 @@ can compare it with their wallet.
 
 These are not bugs to fix later so much as properties of the design. Decide on each.
 
-1. **Your Electrum server can lie to you.** Run your own (Fulcrum or electrs next to your
+1. Your Electrum server can lie to you. Run your own (Fulcrum or electrs next to your
    node). Keep the connection on the local machine, or use TLS with a pinned certificate
    when it crosses a network. `deadhop fingerprint host:port` reads the fingerprint, but
    trusts whatever answers at that moment, so compare it with the certificate on the node. Do not point a
    production service at a public Electrum server. Removing this trust means verifying
    merkle proofs against a validated header chain, which is not built.
 
-2. **Public invoicing can be denied by a modest attacker.** Thirty invoices a minute costs
-   an attacker well under 1 MH/s. Operator invoicing is unaffected, so the robust setup for
-   a shop is: public invoicing **off**, and the shop's back end holds an operator key. If
+2. Public invoicing can be denied by a modest attacker. Thirty invoices a minute costs
+   an attacker well under 1 MH/s. Operator invoicing is unaffected, so the setup that holds up best for
+   a shop has public invoicing **off**, with the shop's back end holding an operator key. If
    you need public invoicing, raise `DEADHOP_POW_BITS` (each extra bit doubles the cost for
    attackers and customers alike) and expect it to be degradable.
 
-3. **Address gap.** Every invoice uses the next address, paid or not. Wallets only look a
+3. Address gap. Every invoice uses the next address, paid or not. Wallets only look a
    limited number of unused addresses ahead (often 20). With many unpaid invoices, a real
    payment can land beyond that and not show in your wallet until you raise its gap limit.
    The funds are safe; they are just not displayed. Raise the gap limit in your wallet, and
    keep `DEADHOP_MAX_INVOICES_PER_DAY` as low as your business allows.
 
-4. **Unconfirmed payments can vanish.** `detected` means seen, not paid. Release goods on
+4. Unconfirmed payments can vanish. `detected` means the payment has been seen, and it
+   can still disappear before it confirms. Release goods on
    `confirmed`, and use more than one confirmation for amounts worth a miner's effort.
 
-5. **Whoever serves the dashboard is trusted by its users.** A tampered page or
+5. Whoever serves the dashboard is trusted by its users. A tampered page or
    `config.json` can show a different address. Host it yourself, send security headers, and
    publish the service's `npub` somewhere customers can compare. Operators should sign in
    with a browser extension and a key made only for this service.
 
-6. **A compromised service host can redirect future payments** by issuing invoices to
+6. A compromised service host can redirect future payments by issuing invoices to
    addresses of the attacker's choosing, and can read invoice history. It cannot move funds
    already received. Nothing in the protocol lets a customer verify that an address belongs
    to the merchant; pre-signed address attestations from an offline key would.
 
-7. **Relays see metadata.** Message timing, sizes and client IP addresses are visible to
+7. Relays see metadata. Message timing, sizes and client IP addresses are visible to
    relays even though contents are not.
 
-8. **~~Restart forgets the replay cache.~~ Closed.** The ids of used request events
+8. ~~Restart forgets the replay cache.~~ Closed. The ids of used request events
    are now stored in the database until they can no longer be accepted, so a captured
-   request cannot be replayed after a restart either. The original note: a request event still inside its 10-minute
+   request cannot be replayed after a restart either. The original note said that a request event still inside its 10-minute
    freshness window can be replayed once after a restart. The rate limits still apply.
 
-9. **Database growth is bounded per day but never pruned.** At the default cap that is at
+9. Database growth is bounded per day but never pruned. At the default cap that is at
    most 2000 rows a day.
 
-10. **A generated wallet's recovery phrase is on the host.** If you leave `DEADHOP_XPUB`
+10. A generated wallet's recovery phrase is on the host. If you leave `DEADHOP_XPUB`
    unset, the `wallet` service generates the wallet and keeps its 24-word phrase in its
    own volume. That container has no network, and the internet-facing payment service
    only ever sees the public key, so compromising the payment service still cannot spend.
@@ -208,22 +209,21 @@ These are not bugs to fix later so much as properties of the design. Decide on e
    the balance small and sweep it to your own wallet regularly. For larger amounts, set
    `DEADHOP_XPUB` to a wallet whose keys never touch the host.
 
-11. **The sweeper holds the spending keys on a networked process.** The optional
+11. The sweeper holds the spending keys on a networked process. The optional
    `sweeper` service (`deadhop-wallet`, compose profile `sweep`) reads the recovery phrase,
    read-only, so that it can sign. Unlike the offline `wallet` service, it has network
-   access: Electrum, and the PayJoin receiver or the CoinJoin relay. A compromise of that
-   container can spend the balance. To limit what it could do:
-   - **Its own container:** it is separate from the payment service, with a read-only root,
-     no capabilities and no inbound port.
-   - **Host-only settings:** the destination, mode, threshold and fee cap come from the host
-     environment only, and nothing remote can change them.
-   - **A check before every signature:** it signs only after checking that the transaction
-     spends its own coins to the approved scripts and loses no more than the allowed cost.
-   - **Nothing to sweep to, no keys and no connections:** without a destination
-     (`DEADHOP_WALLET_DESTINATION`, or in payjoin mode `DEADHOP_WALLET_PAYJOIN_URI_FILE`) it
-     does not read the phrase and makes no connection.
-   - **The PayJoin URI file is a destination:** whoever can write it decides where the whole
-     balance goes. Keep it on the host, mounted read-only into the container.
+   access to Electrum, and to the PayJoin receiver or the CoinJoin relay. A compromise of that
+   container can spend the balance.
+
+   Several things limit what it could do. It runs in its own container, separate from the
+   payment service, with a read-only root, no capabilities and no inbound port. The
+   destination, mode, threshold and fee cap come from the host environment only, and nothing
+   remote can change them. Before every signature it checks that the transaction spends its
+   own coins to the approved scripts and loses no more than the allowed cost. Without a
+   destination (`DEADHOP_WALLET_DESTINATION`, or in payjoin mode
+   `DEADHOP_WALLET_PAYJOIN_URI_FILE`) it does not read the phrase and makes no connection.
+   The PayJoin URI file counts as a destination too, since whoever can write it decides where
+   the whole balance goes. Keep that file on the host, mounted read-only into the container.
 
    Leave the profile off to keep every key offline, or use your own `DEADHOP_XPUB` and
    sweep from a wallet you control. CoinJoin peers see the output address registered with
@@ -250,12 +250,12 @@ this, including a live proxy check and a privacy audit. That is new attack surfa
 | Wiping is deliberate and recoverable | It needs the typed confirmation `WIPE`, refuses while customers may still pay open invoices unless forced, always takes a backup first, and keeps the address high-water mark, so no address is ever handed out twice. |
 | Settings are validated with the same bounds as the environment | One table of bounds is shared by both paths. Stored settings that no longer fit (for example after the environment changed) are ignored with a warning instead of being half-applied. |
 
-**What a stolen operator key can now do** (beyond reading invoices and totals):
+Beyond reading invoices and totals, a stolen operator key can now do the following.
 
 - Weaken abuse protection (lower proof of work, raise rate limits) or stop invoicing.
-- Point the service at other relays. The worst case is availability and metadata:
+- Point the service at other relays. The worst case is availability and metadata, since
   requests stay end-to-end encrypted and the key still decides who may operate.
-- **Set a proxy it controls and so learn the service's real IP address.** This defeats
+- Set a proxy it controls and so learn **the service's real IP address**. This defeats
   the location-hiding goal. If location privacy matters, set `DEADHOP_PROXY` on the host
   and `DEADHOP_PROXY_LOCKED=true`, which refuses every proxy setting from the dashboard.
   Three other proxy settings reach the same goal and are therefore under the same lock:
@@ -263,8 +263,8 @@ this, including a live proxy check and a privacy audit. That is new attack surfa
   than the kill switch connects straight when the proxies fail, so a key that can list
   dead proxies could force that), and the mode and intervals.
 - Add more operator keys, to keep access after the original key is revoked. Check the
-  operator list and the audit log after any suspected compromise; remove the keys on
-  the host if needed (dashboard keys are in the `operators` table).
+  operator list and the audit log after any suspected compromise. If needed, remove the
+  keys directly on the host (dashboard keys are in the `operators` table).
 - Wipe the invoice list (a backup is always taken first and stays on the host).
 - Test proxies with `check_proxy`, which makes this machine open connections to a proxy
   host and port the key chooses. It is limited like a change: a fresh signed request,
@@ -274,55 +274,59 @@ this, including a live proxy check and a privacy audit. That is new attack surfa
 It still cannot spend funds, change the receiving wallet, change the Electrum server,
 read the service's private key, or remove the operators configured on the host.
 
-**Proxy scope.** Only relay connections use a proxy (`socks5://`, `https://` or
+Only relay connections use a proxy (`socks5://`, `https://` or
 `http://`, with optional credentials). Up to 8 can be listed. Routing rules send each relay
 to one proxy, a group of proxies (where failover, round robin or chaos choose among the
 reachable ones), direct or nowhere, and the default route, the last rule, takes the rest;
 by default that is one proxy, the first, and nothing rotates. What happens when the default
-route has nothing reachable is a setting that defaults to the kill switch: no connection
+route has nothing reachable is a setting. Its default is the kill switch, which makes no connection
 for those relays (see [configuration](https://deadhop.run/docs/configuration.html)). The other policies connect straight, so they
 are an operator's explicit trade of privacy for availability. Passwords stay hidden in
-every view: entries have stable ids, so saving a reordered list does not overwrite a
+every view. Entries have stable ids, so saving a reordered list does not overwrite a
 password with its `***` mask. Changes of proxy are not audited one by one (a rotation
 every few minutes would fill the log), but every settings change that reorders, adds or
 removes one is, and the proxy in use is in `get_health`. SOCKS5 resolves host names at the proxy, so
 `.onion` relays work through Tor. An `https://` proxy is verified against the public web
 roots. The Electrum connection is always direct, since it should be local.
 
-**Backups stay on the host.** The service has no web server and large transfers are
+Backups stay on the host. The service has no web server and large transfers are
 disabled, so backups are written to `<data dir>/backups` (`0700`, files `0600`, newest 10
 kept). Copy them off the host yourself.
 
 ## Supply chain
 
-- Dashboard runtime dependencies: `npm audit --omit=dev` reports **0** vulnerabilities.
-- Dashboard development tooling: 8 "high" entries, all one advisory (a regular-expression
-  denial of service in `picomatch`, a glob matcher inside the build and test tools). It
-  runs only at build time on patterns in this repository and is not part of the shipped
-  bundle. The offered "fix" is a major-version downgrade of the toolchain and was not
-  applied.
-- Rust (`cargo audit`, 229 crates in the release build):
-  - **Fixed:** a CVE in the bundled SQLite (RUSTSEC-2026-0459). `rusqlite` was upgraded
-    from 0.32 to 0.43, which carries the patched SQLite.
-  - **Not applicable:** RUSTSEC-2026-0462, unbounded buffering in `rmcp`'s Streamable HTTP
-    client. That feature is not compiled in (verified: no HTTP client crate is in the
-    dependency tree), and since 0.2.3 (`contextvm-sdk` 0.3.0, rmcp 3.12.1 from crates.io,
-    which `cargo audit` checks again) the advisory is no longer reported.
-  - **Warnings, no fix available to this project:** `lru` 0.12.5 is flagged unsound
-    (RUSTSEC-2026-0002, RUSTSEC-2026-0253) and is used by `contextvm-sdk` for its session
-    and de-duplication caches; `nostr-relay-pool`, `chrono` and `instant` are flagged
-    unmaintained and come in through `nostr-sdk` and `rmcp`. The `lru` issues need a panic
-    inside a cache operation or a specific iterator misuse to matter; no path to either
-    was identified, but this was not proven. These clear when `contextvm-sdk` moves to
-    newer releases of its dependencies, which is worth tracking.
-  - `nostr-relay-builder` (unmaintained) is a test-only dependency.
-- Website ([deadhop/site](https://github.com/deadhop/site)): `npm audit --omit=dev` reports **0**; the published site is static
-  files, and the GSAP and three.js bundles are its only runtime code. The build tools (Astro,
-  VitePress and their Vite, esbuild and `picomatch`) carry 11 advisories, all about their
-  development servers or build-time globbing. Run `astro dev` / `vitepress dev` on loopback
-  only; nothing from them is deployed.
-- Docker images in the development stack are unpinned (`latest`); they are not part of a
-  production deployment.
+For the dashboard's runtime dependencies, `npm audit --omit=dev` reports **0**
+vulnerabilities. Its development tooling has 8 "high" entries, all one advisory (a
+regular-expression denial of service in `picomatch`, a glob matcher inside the build and test
+tools). It runs only at build time on patterns in this repository and is not part of the
+shipped bundle. The offered "fix" is a major-version downgrade of the toolchain and was not
+applied.
+
+In Rust, `cargo audit` checks 229 crates in the release build.
+
+- Fixed. A CVE in the bundled SQLite (RUSTSEC-2026-0459). `rusqlite` was upgraded
+  from 0.32 to 0.43, which carries the patched SQLite.
+- Not applicable. RUSTSEC-2026-0462, unbounded buffering in `rmcp`'s Streamable HTTP
+  client. That feature is not compiled in (no HTTP client crate is in the dependency tree,
+  which was verified), and since 0.2.3 (`contextvm-sdk` 0.3.0, rmcp 3.12.1 from crates.io,
+  which `cargo audit` checks again) the advisory is no longer reported.
+- Warnings with no fix available to this project. `lru` 0.12.5 is flagged unsound
+  (RUSTSEC-2026-0002, RUSTSEC-2026-0253) and is used by `contextvm-sdk` for its session
+  and de-duplication caches. `nostr-relay-pool`, `chrono` and `instant` are flagged
+  unmaintained and come in through `nostr-sdk` and `rmcp`. The `lru` issues need a panic
+  inside a cache operation or a specific iterator misuse to matter. No path to either
+  was identified, but this was not proven. These clear when `contextvm-sdk` moves to
+  newer releases of its dependencies, which is worth tracking.
+- `nostr-relay-builder` (unmaintained) is a test-only dependency.
+
+For the website ([deadhop/site](https://github.com/deadhop/site)), `npm audit --omit=dev`
+reports **0**. The published site is static files, and the GSAP and three.js bundles are its
+only runtime code. The build tools (Astro, VitePress and their Vite, esbuild and `picomatch`)
+carry 11 advisories, all about their development servers or build-time globbing. Run
+`astro dev` / `vitepress dev` on loopback only; nothing from them is deployed.
+
+Docker images in the development stack are unpinned (`latest`). They are not part of a
+production deployment.
 
 ## Deployment checklist
 
