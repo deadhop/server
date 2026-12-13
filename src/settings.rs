@@ -556,27 +556,50 @@ impl Settings {
     }
 
     /// Settings that are allowed but that an operator should think twice about.
-    pub fn warnings(&self, network: Network, electrum: &str, security: &crate::electrum::Security) -> Vec<String> {
+    /// On a node platform, the advice names the package's forms instead of
+    /// host settings, and the platform's own Electrum server, which its
+    /// package declares on the same machine, is not warned about.
+    pub fn warnings(
+        &self,
+        network: Network,
+        electrum: &str,
+        security: &crate::electrum::Security,
+        platform: Option<&crate::platform::Platform>,
+    ) -> Vec<String> {
         use crate::electrum::Security;
         let mut w = Vec::new();
-        if !is_loopback(electrum) {
-            w.push(match security {
-                Security::Plain => {
+        let on_device = platform.is_some_and(|p| p.electrum_on_device.is_some());
+        let form = platform.and_then(crate::platform::Platform::indexer_place);
+        if !is_loopback(electrum) && !on_device {
+            w.push(match (security, form) {
+                (Security::Plain, Some(form)) => format!(
+                    "The Electrum server is not on this machine: the link is unencrypted and whoever runs or can \
+                     intercept that server decides which invoices look paid. In {form}, turn on TLS and paste its \
+                     certificate fingerprint."
+                ),
+                (Security::Plain, None) => {
                     "DEADHOP_ELECTRUM is not on this machine: the link is unencrypted and whoever runs or can \
                  intercept that server decides which invoices look paid; use tls:// with a pinned certificate"
                         .to_string()
                 }
+                (_, Some(_)) => "The Electrum server is not on this machine: the link is encrypted, but whoever runs \
+                                 that server decides which invoices look paid."
+                    .to_string(),
                 _ => "DEADHOP_ELECTRUM is not on this machine: the link is encrypted, but whoever runs that server \
                  decides which invoices look paid"
                     .to_string(),
             });
         }
         if *security == Security::Tls {
-            w.push(
-                "the Electrum certificate is checked only against public authorities; pin it with \
+            w.push(match form {
+                Some(form) => format!(
+                    "The Electrum certificate is checked only against public authorities. Pin it: paste its \
+                     fingerprint in {form}."
+                ),
+                None => "the Electrum certificate is checked only against public authorities; pin it with \
                  DEADHOP_ELECTRUM_CERT_SHA256 (see `deadhop fingerprint`)"
                     .to_string(),
-            );
+            });
         }
         if self.public_invoicing && self.pow_bits < 16 {
             w.push(format!(
@@ -1039,12 +1062,12 @@ pub(crate) mod tests {
             "ws://npub1abc.fips:7777".into(),
         ];
         assert!(!s
-            .warnings(Network::Bitcoin, "127.0.0.1:50001", &plain)
+            .warnings(Network::Bitcoin, "127.0.0.1:50001", &plain, None)
             .iter()
             .any(|w| w.contains("no TLS")));
         s.relays.push("ws://relay.example".into());
         assert!(s
-            .warnings(Network::Bitcoin, "127.0.0.1:50001", &plain)
+            .warnings(Network::Bitcoin, "127.0.0.1:50001", &plain, None)
             .iter()
             .any(|w| w.contains("no TLS")));
     }
@@ -1053,22 +1076,27 @@ pub(crate) mod tests {
     fn warnings_name_risky_choices() {
         let mut s = defaults();
         let plain = crate::electrum::Security::Plain;
-        assert!(s.warnings(Network::Regtest, "127.0.0.1:50001", &plain).is_empty());
+        assert!(s.warnings(Network::Regtest, "127.0.0.1:50001", &plain, None).is_empty());
         s.public_invoicing = true;
         s.pow_bits = 8;
         s.relays = vec!["ws://relay.example".into()];
         s.max_amount_sat = 50_000_000;
-        let w = s.warnings(Network::Bitcoin, "10.0.0.2:50001", &plain);
+        let w = s.warnings(Network::Bitcoin, "10.0.0.2:50001", &plain, None);
         assert_eq!(w.len(), 4, "{w:?}");
         assert!(w[0].contains("unencrypted"));
-        let tls = s.warnings(Network::Regtest, "10.0.0.2:50002", &crate::electrum::Security::Tls);
+        let tls = s.warnings(
+            Network::Regtest,
+            "10.0.0.2:50002",
+            &crate::electrum::Security::Tls,
+            None,
+        );
         assert!(
             tls[0].contains("link is encrypted") && tls[1].contains("pin it"),
             "{tls:?}"
         );
         let pinned = crate::electrum::Security::Pinned(vec![[0; 32]]);
         assert_eq!(
-            s.warnings(Network::Regtest, "127.0.0.1:50002", &pinned).len(),
+            s.warnings(Network::Regtest, "127.0.0.1:50002", &pinned, None).len(),
             1,
             "only the weak work warning"
         );

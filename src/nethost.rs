@@ -69,6 +69,10 @@ impl NetworkHost for Service {
         self.db.relay_events_since(since).map_err(to_engine)
     }
 
+    fn platform_facts(&self) -> Option<deadhop_netengine::privacy::PlatformFacts> {
+        self.cfg.platform.as_ref().map(crate::platform::Platform::facts)
+    }
+
     fn extra_findings(&self) -> Vec<crate::privacy::PrivacyCheck> {
         self.account_finding().into_iter().collect()
     }
@@ -86,7 +90,10 @@ impl NetworkHost for Service {
                 on: self.cfg.announce,
                 setting: "DEADHOP_ANNOUNCE".into(),
             }),
-            lock_setting: "DEADHOP_PROXY_LOCKED".into(),
+            lock_setting: match &self.cfg.platform {
+                Some(p) if p.use_tor => "DEADHOP_USE_TOR".into(),
+                _ => "DEADHOP_PROXY_LOCKED".into(),
+            },
             test_place: "Settings".into(),
         }
     }
