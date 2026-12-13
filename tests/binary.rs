@@ -242,3 +242,17 @@ async fn starts_serves_and_stops_on_sigterm() {
 async fn stops_on_ctrl_c() {
     serves_until("-INT").await;
 }
+
+#[test]
+fn refuses_to_start_with_an_unremovable_legacy_feed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("relays.json")).unwrap();
+    let out = clean_command()
+        .env("DEADHOP_DATA_DIR", dir.path())
+        .env("DEADHOP_PUBLIC_DIR", dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot retire legacy public relay files"));
+    assert!(!dir.path().join("setup.json").exists());
+}
