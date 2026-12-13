@@ -16,3 +16,7 @@ test:
 # Read-only check of a real Electrum server; reads its address from .env.local
 live-electrum:
     set -a && . ./.env.local && set +a && cargo test --test live_electrum -- --ignored --nocapture
+
+# The prose gate CI runs (needs qc: cargo install --locked --git https://github.com/deadhop/qc --tag v0.1.0)
+prose:
+    qc prose

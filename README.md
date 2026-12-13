@@ -32,7 +32,7 @@ On-chain bitcoin payments from a service with no open port.
 
 This is the payment service. It runs next to your bitcoin node, issues invoices, watches the
 chain and reports payments, much as BTCPay Server does for simple invoicing. It never listens on
-a port: customers and operators reach it only through Nostr relays, using
+a port. Customers and operators reach it only through Nostr relays, using
 [ContextVM](https://contextvm.org) (MCP over Nostr). There is no IP address, HTTP endpoint or
 login form to attack. It holds only a watch-only account key, so it cannot spend what it
 receives.
@@ -62,7 +62,7 @@ sequenceDiagram
 
 Every message is NIP-44 encrypted to the recipient and gift-wrapped (NIP-59). Relays see only
 ciphertext. The customer never talks to the service directly, and the payment itself never
-touches it: they send bitcoin to the address.
+touches it. They send bitcoin to the address.
 
 | State | Meaning |
 | --- | --- |
@@ -71,7 +71,7 @@ touches it: they send bitcoin to the address.
 | `confirmed` | The full amount has at least `DEADHOP_MIN_CONFIRMATIONS` confirmations. Final. |
 | `expired` | The lifetime passed before the full amount was seen |
 
-`detected` means seen, not paid: release goods only on `confirmed`. The details, including
+`detected` means the payment has been seen. It may not be final, so release goods only on `confirmed`. The details, including
 who may create invoices and how payments are checked, are in
 [How it works](https://deadhop.run/docs/how-it-works.html).
 
@@ -92,7 +92,7 @@ public key. Keys are archived, never deleted, so every invoice can always be tra
 
 ## Run it
 
-The easiest way is Docker Compose from [deadhop/stack](https://github.com/deadhop/stack): it
+The easiest way is Docker Compose from [deadhop/stack](https://github.com/deadhop/stack). It
 runs the service, an offline wallet that can generate your wallet for you, and the dashboard.
 
 ```sh
@@ -112,7 +112,7 @@ docker compose up -d --build
 | [Production checklist](https://deadhop.run/docs/deployment.html) | Everything to check before the first real payment |
 | [Configuration](https://deadhop.run/docs/configuration.html) / [Commands](https://deadhop.run/docs/cli.html) / [API](https://deadhop.run/docs/api.html) | Every setting, command and tool |
 
-To build only this repository: `docker build -t deadhop .`, or `cargo build --release --locked`. Released images: `ghcr.io/deadhop/server:X.Y.Z` (amd64 and arm64), made by `release.yml` on each `vX.Y.Z` tag.
+To build only this repository: `docker build -t deadhop .`, or `cargo build --release --locked`. Each `vX.Y.Z` tag runs `release.yml`, which publishes the image `ghcr.io/deadhop/server:X.Y.Z` (amd64 and arm64).
 
 ## Performance
 
@@ -126,7 +126,7 @@ service rather than a relay.
 | `create_invoice` | 200/s (12,000/min) up to about 24,000 open invoices | 400/s (35.8% unanswered once about 35,000 are open) | No, up to 3,200/s |
 | Default limits | 1,200/min, as configured | none: extra calls are refused with `rate_limited` | No |
 
-No request rate crashed the service: past its capacity it drops the excess and recovers as
+No request rate crashed the service. Past its capacity it drops the excess and recovers as
 soon as the load falls.
 
 ## The deadhop repositories
@@ -161,7 +161,7 @@ flowchart LR
 
 ## Develop
 
-Requirements: Rust 1.99, [`just`](https://github.com/casey/just) and
+You need Rust 1.99, [`just`](https://github.com/casey/just) and
 [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov).
 
 ```sh
@@ -170,10 +170,10 @@ just test            # the service's tests with the coverage gate
 just live-electrum   # read-only check of a real Electrum server named in .env.local (gitignored)
 ```
 
-Unit tests are hermetic: an in-process relay, a scripted Electrum server (plain and TLS), and
+Unit tests are hermetic. They use an in-process relay, a scripted Electrum server (plain and TLS), and
 in-process SOCKS5, HTTP and HTTPS proxies. Real payments on regtest (bitcoind, Fulcrum, a relay
-and Chrome) run from [deadhop/stack](https://github.com/deadhop/stack): `just clone`, `just up`,
-`just server`, `just e2e`.
+and Chrome) run from [deadhop/stack](https://github.com/deadhop/stack) with `just clone`, `just up`,
+`just server` and `just e2e`.
 
 ```
 .
@@ -187,13 +187,13 @@ and Chrome) run from [deadhop/stack](https://github.com/deadhop/stack): `just cl
 └── SECURITY.md
 ```
 
-**The crates are used by other repositories.** deadhop/lnaddr and deadhop/wallet depend on
-`crates/*` through git. A change to a crate's public API needs a follow-up
-there: after it merges, they move with `just update-server-crates`. Each crate has its own
+Other repositories use the crates. deadhop/lnaddr and deadhop/wallet depend on
+`crates/*` through git, so a change to a crate's public API needs a follow-up
+there. After it merges, they move with `just update-server-crates`. Each crate has its own
 `Cargo.lock` and its own 100% gate in `just check`.
 
-**`fixtures/route-patterns.json` is a contract.** deadhop/js keeps a copy for
-`@deadhop/network-ui`'s tests. Change both together.
+`fixtures/route-patterns.json` is a contract. deadhop/js keeps a copy for
+`@deadhop/network-ui`'s tests, so change both together.
 
 ## Not built yet
 
