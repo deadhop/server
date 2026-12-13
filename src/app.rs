@@ -34,10 +34,8 @@ use crate::wallet::Wallet;
 pub const KEY_FILE: &str = "server.nsec";
 /// File the server writes its public key to, for operators and tooling.
 pub const PUBKEY_FILE: &str = "server.pubkey";
-/// File in `DEADHOP_PUBLIC_DIR` naming the relays each key listens on now, so
-/// that a dashboard on the same host follows the service when its relays
-/// change from the dashboard (or fall back to the environment's).
-pub const RELAYS_FILE: &str = "relays.json";
+/// Earlier releases wrote the routing table into the dashboard volume.
+const LEGACY_RELAYS: [&str; 2] = ["relays.json", "relays.json.new"];
 /// Database file name.
 pub const DB_FILE: &str = "deadhop.sqlite";
 /// The project's name before it became deadhop. Data directories from then
@@ -345,35 +343,19 @@ fn relay_setup(svc: &Service) -> RelaySetup {
 
 type RelaySetup = (Vec<String>, std::collections::BTreeMap<String, Vec<String>>);
 
-/// The relays each key listens on, as `{"admin": [...], "invoices": [...]}`.
-/// Only `wss://` relays on the open internet: a browser on an HTTPS page can
-/// reach nothing else, and `.onion`, `.i2p` and `.fips` addresses are not
-/// published on a public page.
-fn public_relays(svc: &Service) -> String {
-    let s = svc.settings();
-    let open = |r: &String| {
-        nostr_sdk::Url::parse(r)
-            .is_ok_and(|u| u.scheme() == "wss" && !u.host_str().is_some_and(crate::config::is_overlay_host))
-    };
-    let map: std::collections::BTreeMap<String, Vec<String>> = svc
-        .registry()
-        .defs()
-        .iter()
-        .map(|k| (k.id.clone(), s.relays_for(&k.id).into_iter().filter(open).collect()))
-        .collect();
-    serde_json::json!(map).to_string()
-}
-
-/// Write [`public_relays`] to `RELAYS_FILE` in `dir` (atomically), when there
-/// is a directory. A failure is logged, never fatal: the dashboard then uses
-/// its own relay list.
-fn publish_relays(dir: Option<&Path>, svc: &Service) {
-    let Some(dir) = dir else { return };
-    let tmp = dir.join(format!("{RELAYS_FILE}.new"));
-    let written = fs::write(&tmp, public_relays(svc)).and_then(|()| fs::rename(&tmp, dir.join(RELAYS_FILE)));
-    if let Err(e) = written {
-        tracing::warn!(error = %e, dir = %dir.display(), "could not publish the relays for the dashboard");
+/// Retire the old public relay feed on upgrade, including an interrupted write.
+/// Publication is now configured independently on each dashboard.
+fn retire_relay_feed(dir: Option<&Path>) -> std::io::Result<()> {
+    if let Some(dir) = dir {
+        for name in LEGACY_RELAYS {
+            if let Err(e) = fs::remove_file(dir.join(name)) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(e);
+                }
+            }
+        }
     }
+    Ok(())
 }
 
 /// Close every link.
@@ -537,8 +519,6 @@ async fn supervise(
     watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_connected = tokio::time::Instant::now();
     loop {
-        // Every turn follows a possible change of relays: tell the dashboard.
-        publish_relays(cfg.public_dir.as_deref(), &svc);
         *current.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             links.first().map_or_else(CancellationToken::new, |l| l.cancel.clone());
         let ended: Vec<CancellationToken> = links.iter().map(|l| l.ended.clone()).collect();
@@ -905,6 +885,10 @@ pub async fn cli(lookup: impl Fn(&str) -> Option<String>, shutdown: impl Future<
         .try_init();
     let data = data_dir(lookup("DEADHOP_DATA_DIR").filter(|v| !v.trim().is_empty()));
     let public = crate::setup::public_dir(&lookup);
+    if let Err(e) = retire_relay_feed(public.as_deref()) {
+        eprintln!("deadhop: cannot retire legacy public relay files: {e}");
+        return ExitCode::FAILURE;
+    }
     if let Some(status) = crate::setup::status(&lookup, has_database(&data)) {
         crate::setup::wait(status, public.as_deref(), shutdown, crate::setup::REMIND_EVERY).await;
         return ExitCode::SUCCESS;
@@ -1347,11 +1331,7 @@ mod tests {
         let shop = fs::read_to_string(&pubkey_file).unwrap();
         let h = health_until(&admin, |h| h["keys"].as_array().unwrap().len() == 3).await;
         assert_eq!(h["keys"][1]["pubkey"], shop);
-        let file = public.join(RELAYS_FILE);
-        eventually("relays.json names the shop", Duration::from_secs(5), || {
-            fs::read_to_string(&file).is_ok_and(|t| t.contains("\"shop\""))
-        })
-        .await;
+        assert!(!public.join("relays.json").exists());
         // The command line prints it too, and never makes one up.
         let mut out = Vec::new();
         assert_eq!(pubkey(&data, "shop", &mut out), ExitCode::SUCCESS);
@@ -1414,31 +1394,15 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_dashboard_is_told_which_relays_each_key_listens_on() {
+    async fn relay_topology_stays_out_of_the_dashboard_volume() {
         let mut s = stack().await;
         let public = s.dir.path().join("public");
         fs::create_dir(&public).unwrap();
         s.env
             .insert("DEADHOP_PUBLIC_DIR", public.to_string_lossy().into_owned());
-        // A plain ws:// relay and an overlay address never reach the page.
-        s.env.insert(
-            "DEADHOP_RELAYS",
-            format!("{},wss://relay.invalid,wss://hidden.onion", s.relay_url),
-        );
         let app = App::start(load(&s.env).unwrap()).await.unwrap();
-        let file = public.join(RELAYS_FILE);
-        eventually("relays.json", Duration::from_secs(5), || file.exists()).await;
-        let written: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(
-            written,
-            json!({ "admin": ["wss://relay.invalid"], "invoices": ["wss://relay.invalid"] })
-        );
-
-        // No directory: nothing to do. A directory that cannot be written: only a warning.
-        publish_relays(None, &app.svc);
-        publish_relays(Some(&public.join("missing")), &app.svc);
-        assert!(!public.join("missing").exists());
         app.stop().await;
+        assert!(!public.join("relays.json").exists());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2343,9 +2307,17 @@ mod tests {
                 _ => given.iter().find(|(name, _)| name == k).map(|(_, v)| v.clone()),
             }
         };
+        let feed = tmp.path().join("relays.json");
+        let partial = tmp.path().join("relays.json.new");
+        fs::create_dir(&feed).unwrap();
+        assert_eq!(command(&[], env(&[]), std::future::ready(())).await, ExitCode::FAILURE);
+        fs::remove_dir(&feed).unwrap();
+        fs::write(&feed, "wss://admin.internal").unwrap();
+        fs::write(&partial, "wss://hidden.onion").unwrap();
         // Nothing set: it waits (until shut down) instead of failing, and
         // tells the dashboard.
         assert!(command(&[], env(&[]), std::future::ready(())).await == ExitCode::SUCCESS);
+        assert!(!feed.exists() && !partial.exists());
         let file = tmp.path().join(crate::setup::SETUP_FILE);
         assert!(file.exists());
         fs::remove_file(&file).unwrap();
