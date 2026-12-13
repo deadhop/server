@@ -419,6 +419,14 @@
           ],
           "type": "object"
         },
+        "Kind": {
+          "description": "A node platform the service is packaged for.",
+          "enum": [
+            "umbrel",
+            "startos"
+          ],
+          "type": "string"
+        },
         "OfflinePolicy": {
           "enum": [
             "kill_switch",
@@ -456,6 +464,63 @@
             "label",
             "source",
             "added_at"
+          ],
+          "type": "object"
+        },
+        "PlatformView": {
+          "description": "The node platform running the service, as the dashboard shows it.",
+          "properties": {
+            "electrum_on_device": {
+              "description": "The platform's own Electrum server on this machine, when the package declares one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "$ref": "#/$defs/Kind",
+              "description": "`umbrel` or `startos`."
+            },
+            "indexer_place": {
+              "description": "Where they choose the Electrum server, when the package has a form for it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine": {
+              "description": "What the machine is called there: `device` or `server`.",
+              "type": "string"
+            },
+            "name": {
+              "description": "As in \"umbrelOS\".",
+              "type": "string"
+            },
+            "settings_place": {
+              "description": "Where operators change the package's settings.",
+              "type": "string"
+            },
+            "tor_proxy": {
+              "description": "The platform's Tor SOCKS proxy, when it has one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "use_tor": {
+              "description": "Relays through Tor is on: the proxies are the platform's Tor and locked.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "machine",
+            "settings_place",
+            "indexer_place",
+            "electrum_on_device",
+            "tor_proxy",
+            "use_tor"
           ],
           "type": "object"
         },
@@ -851,6 +916,17 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "platform": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlatformView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The node platform whose package runs the service (umbrelOS, StartOS)."
         },
         "restart_pending": {
           "type": "boolean"
@@ -1896,7 +1972,7 @@
         "ChainHealth": {
           "properties": {
             "backend_local": {
-              "description": "Whether the Electrum server is on this machine.",
+              "description": "Whether the Electrum server is on this machine: on loopback, or the\nnode platform's own server as its package declares it.",
               "type": "boolean"
             },
             "last_poll_at": {
@@ -2099,6 +2175,14 @@
           ],
           "type": "object"
         },
+        "Kind": {
+          "description": "A node platform the service is packaged for.",
+          "enum": [
+            "umbrel",
+            "startos"
+          ],
+          "type": "string"
+        },
         "LaneHealth": {
           "properties": {
             "active": {
@@ -2159,6 +2243,63 @@
             "open"
           ],
           "type": "string"
+        },
+        "PlatformView": {
+          "description": "The node platform running the service, as the dashboard shows it.",
+          "properties": {
+            "electrum_on_device": {
+              "description": "The platform's own Electrum server on this machine, when the package declares one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "$ref": "#/$defs/Kind",
+              "description": "`umbrel` or `startos`."
+            },
+            "indexer_place": {
+              "description": "Where they choose the Electrum server, when the package has a form for it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine": {
+              "description": "What the machine is called there: `device` or `server`.",
+              "type": "string"
+            },
+            "name": {
+              "description": "As in \"umbrelOS\".",
+              "type": "string"
+            },
+            "settings_place": {
+              "description": "Where operators change the package's settings.",
+              "type": "string"
+            },
+            "tor_proxy": {
+              "description": "The platform's Tor SOCKS proxy, when it has one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "use_tor": {
+              "description": "Relays through Tor is on: the proxies are the platform's Tor and locked.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "machine",
+            "settings_place",
+            "indexer_place",
+            "electrum_on_device",
+            "tor_proxy",
+            "use_tor"
+          ],
+          "type": "object"
         },
         "PoolHealth": {
           "properties": {
@@ -2580,6 +2721,17 @@
             "$ref": "#/$defs/KeyInfo"
           },
           "type": "array"
+        },
+        "platform": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlatformView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The node platform whose package runs the service (umbrelOS, StartOS)."
         },
         "proxy": {
           "description": "Proxy used for relay connections now (password hidden), empty if direct.",
@@ -3911,6 +4063,14 @@
           ],
           "type": "object"
         },
+        "Kind": {
+          "description": "A node platform the service is packaged for.",
+          "enum": [
+            "umbrel",
+            "startos"
+          ],
+          "type": "string"
+        },
         "OfflinePolicy": {
           "enum": [
             "kill_switch",
@@ -3948,6 +4108,63 @@
             "label",
             "source",
             "added_at"
+          ],
+          "type": "object"
+        },
+        "PlatformView": {
+          "description": "The node platform running the service, as the dashboard shows it.",
+          "properties": {
+            "electrum_on_device": {
+              "description": "The platform's own Electrum server on this machine, when the package declares one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "$ref": "#/$defs/Kind",
+              "description": "`umbrel` or `startos`."
+            },
+            "indexer_place": {
+              "description": "Where they choose the Electrum server, when the package has a form for it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine": {
+              "description": "What the machine is called there: `device` or `server`.",
+              "type": "string"
+            },
+            "name": {
+              "description": "As in \"umbrelOS\".",
+              "type": "string"
+            },
+            "settings_place": {
+              "description": "Where operators change the package's settings.",
+              "type": "string"
+            },
+            "tor_proxy": {
+              "description": "The platform's Tor SOCKS proxy, when it has one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "use_tor": {
+              "description": "Relays through Tor is on: the proxies are the platform's Tor and locked.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "machine",
+            "settings_place",
+            "indexer_place",
+            "electrum_on_device",
+            "tor_proxy",
+            "use_tor"
           ],
           "type": "object"
         },
@@ -4343,6 +4560,17 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "platform": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlatformView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The node platform whose package runs the service (umbrelOS, StartOS)."
         },
         "restart_pending": {
           "type": "boolean"
@@ -5492,6 +5720,14 @@
           ],
           "type": "object"
         },
+        "Kind": {
+          "description": "A node platform the service is packaged for.",
+          "enum": [
+            "umbrel",
+            "startos"
+          ],
+          "type": "string"
+        },
         "OfflinePolicy": {
           "enum": [
             "kill_switch",
@@ -5529,6 +5765,63 @@
             "label",
             "source",
             "added_at"
+          ],
+          "type": "object"
+        },
+        "PlatformView": {
+          "description": "The node platform running the service, as the dashboard shows it.",
+          "properties": {
+            "electrum_on_device": {
+              "description": "The platform's own Electrum server on this machine, when the package declares one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "$ref": "#/$defs/Kind",
+              "description": "`umbrel` or `startos`."
+            },
+            "indexer_place": {
+              "description": "Where they choose the Electrum server, when the package has a form for it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine": {
+              "description": "What the machine is called there: `device` or `server`.",
+              "type": "string"
+            },
+            "name": {
+              "description": "As in \"umbrelOS\".",
+              "type": "string"
+            },
+            "settings_place": {
+              "description": "Where operators change the package's settings.",
+              "type": "string"
+            },
+            "tor_proxy": {
+              "description": "The platform's Tor SOCKS proxy, when it has one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "use_tor": {
+              "description": "Relays through Tor is on: the proxies are the platform's Tor and locked.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "machine",
+            "settings_place",
+            "indexer_place",
+            "electrum_on_device",
+            "tor_proxy",
+            "use_tor"
           ],
           "type": "object"
         },
@@ -5924,6 +6217,17 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "platform": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlatformView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The node platform whose package runs the service (umbrelOS, StartOS)."
         },
         "restart_pending": {
           "type": "boolean"
@@ -6105,6 +6409,14 @@
           ],
           "type": "object"
         },
+        "Kind": {
+          "description": "A node platform the service is packaged for.",
+          "enum": [
+            "umbrel",
+            "startos"
+          ],
+          "type": "string"
+        },
         "OfflinePolicy": {
           "enum": [
             "kill_switch",
@@ -6142,6 +6454,63 @@
             "label",
             "source",
             "added_at"
+          ],
+          "type": "object"
+        },
+        "PlatformView": {
+          "description": "The node platform running the service, as the dashboard shows it.",
+          "properties": {
+            "electrum_on_device": {
+              "description": "The platform's own Electrum server on this machine, when the package declares one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "$ref": "#/$defs/Kind",
+              "description": "`umbrel` or `startos`."
+            },
+            "indexer_place": {
+              "description": "Where they choose the Electrum server, when the package has a form for it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine": {
+              "description": "What the machine is called there: `device` or `server`.",
+              "type": "string"
+            },
+            "name": {
+              "description": "As in \"umbrelOS\".",
+              "type": "string"
+            },
+            "settings_place": {
+              "description": "Where operators change the package's settings.",
+              "type": "string"
+            },
+            "tor_proxy": {
+              "description": "The platform's Tor SOCKS proxy, when it has one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "use_tor": {
+              "description": "Relays through Tor is on: the proxies are the platform's Tor and locked.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "machine",
+            "settings_place",
+            "indexer_place",
+            "electrum_on_device",
+            "tor_proxy",
+            "use_tor"
           ],
           "type": "object"
         },
@@ -6537,6 +6906,17 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "platform": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlatformView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The node platform whose package runs the service (umbrelOS, StartOS)."
         },
         "restart_pending": {
           "type": "boolean"
@@ -9042,6 +9422,14 @@
           ],
           "type": "object"
         },
+        "Kind": {
+          "description": "A node platform the service is packaged for.",
+          "enum": [
+            "umbrel",
+            "startos"
+          ],
+          "type": "string"
+        },
         "OfflinePolicy": {
           "enum": [
             "kill_switch",
@@ -9079,6 +9467,63 @@
             "label",
             "source",
             "added_at"
+          ],
+          "type": "object"
+        },
+        "PlatformView": {
+          "description": "The node platform running the service, as the dashboard shows it.",
+          "properties": {
+            "electrum_on_device": {
+              "description": "The platform's own Electrum server on this machine, when the package declares one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "$ref": "#/$defs/Kind",
+              "description": "`umbrel` or `startos`."
+            },
+            "indexer_place": {
+              "description": "Where they choose the Electrum server, when the package has a form for it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine": {
+              "description": "What the machine is called there: `device` or `server`.",
+              "type": "string"
+            },
+            "name": {
+              "description": "As in \"umbrelOS\".",
+              "type": "string"
+            },
+            "settings_place": {
+              "description": "Where operators change the package's settings.",
+              "type": "string"
+            },
+            "tor_proxy": {
+              "description": "The platform's Tor SOCKS proxy, when it has one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "use_tor": {
+              "description": "Relays through Tor is on: the proxies are the platform's Tor and locked.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "machine",
+            "settings_place",
+            "indexer_place",
+            "electrum_on_device",
+            "tor_proxy",
+            "use_tor"
           ],
           "type": "object"
         },
@@ -9474,6 +9919,17 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "platform": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlatformView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The node platform whose package runs the service (umbrelOS, StartOS)."
         },
         "restart_pending": {
           "type": "boolean"

@@ -19,6 +19,7 @@ pub mod mcp;
 pub mod nethost;
 pub mod netruntime;
 pub mod network;
+pub mod platform;
 #[cfg(test)]
 mod pooltests;
 pub mod pow;

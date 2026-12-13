@@ -1321,7 +1321,7 @@ async fn the_privacy_audit_is_given_what_the_runtime_and_the_host_know() {
     r.replan();
     let a = net.privacy_audit(host, &op()).await.unwrap();
     let via = check(&a, "relays_via_proxy").unwrap();
-    assert_eq!(via.title, "Relays see this machine's IP address");
+    assert_eq!(via.title, "Relays see this machine's public address");
     assert!(via.summary.contains("default route is direct"), "{}", via.summary);
     let direct = check(&a, "relays_direct_by_rule").unwrap();
     assert!(

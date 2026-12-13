@@ -370,6 +370,8 @@ pub struct AuditInputs<'a> {
     pub direct_by_rule: Vec<String>,
     /// Proxies are listed, yet some key's default route is direct by choice.
     pub default_direct: bool,
+    /// What a node platform's package declares, when one runs the service.
+    pub platform: Option<PlatformFacts>,
     pub now: u64,
 }
 
@@ -409,6 +411,49 @@ pub struct AnnounceFacts {
     pub on: bool,
     /// Such as `DEADHOP_ANNOUNCE`.
     pub setting: String,
+}
+
+/// What a node platform's package (umbrelOS, StartOS) declares about where
+/// the service runs and where its operators change its settings. Nothing in
+/// it is guessed from addresses: only the package knows, for one, that an
+/// Electrum server on a private address is its own and on the same machine.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PlatformFacts {
+    /// The platform, as in "umbrelOS".
+    pub name: String,
+    /// What the machine is called there: "device" or "server".
+    pub machine: String,
+    /// Where operators change the package's settings, as in
+    /// "deadhop payments, Actions, Configure".
+    pub settings_place: String,
+    /// Where they choose the Electrum server, when the package has a form for it.
+    pub indexer_place: Option<String>,
+    /// The Electrum server the package declares on this machine, as in "electrs".
+    pub electrum_on_device: Option<String>,
+    /// The platform's Tor SOCKS proxy, when there is one.
+    pub tor_proxy: Option<String>,
+    /// What to do first when the platform has no Tor yet, as in
+    /// "Install the Tor service from the Marketplace".
+    pub tor_missing: Option<String>,
+    /// Relays go through the platform's Tor, turned on in its settings
+    /// (which also locks the proxies).
+    pub use_tor: bool,
+    /// Listeners the package runs next to the service on purpose: port and
+    /// what it is, as in (8080, "dashboard").
+    pub expected_listeners: Vec<(u16, String)>,
+    /// How to look at the machine's own open ports.
+    pub host_ports_fix: String,
+}
+
+impl PlatformFacts {
+    /// "Turn on Relays through Tor in …", with what has to come first.
+    fn tor_fix(&self) -> String {
+        let turn_on = format!("turn on Relays through Tor in {}.", self.settings_place);
+        match (&self.tor_proxy, &self.tor_missing) {
+            (None, Some(first)) => format!("{first}, then {turn_on}"),
+            _ => format!("T{}", &turn_on[1..]),
+        }
+    }
 }
 
 /// Add a host's own findings to an audit, scored as the audit scores its own.
@@ -478,9 +523,10 @@ fn finding(
 }
 
 /// Where the chain backend is, and how the link to it is protected.
-fn electrum_checks(e: &ElectrumFacts, checks: &mut Vec<PrivacyCheck>) {
+fn electrum_checks(e: &ElectrumFacts, platform: Option<&PlatformFacts>, checks: &mut Vec<PrivacyCheck>) {
     let electrum_host = e.address.rsplit_once(':').map_or(e.address.as_str(), |(h, _)| h);
     let private = is_private_host(electrum_host);
+    let indexer_place = platform.and_then(|p| Some((p, p.indexer_place.as_deref()?)));
     checks.push(if private {
         finding(
             "electrum_network",
@@ -501,25 +547,15 @@ fn electrum_checks(e: &ElectrumFacts, checks: &mut Vec<PrivacyCheck>) {
             10,
             "The Electrum server sees this machine's IP and which addresses it watches.",
             vec![format!("electrum   {}", e.address)],
-            Some(&format!(
-                "Run Fulcrum or electrs on your own node and point {} at it.",
-                e.setting
-            )),
+            Some(&match indexer_place {
+                Some((p, place)) => format!("Choose electrs or Fulcrum on this {} in {place}.", p.machine),
+                None => format!("Run Fulcrum or electrs on your own node and point {} at it.", e.setting),
+            }),
         )
     });
-    checks.push(if e.plain && !is_loopback_host(&electrum_host.to_ascii_lowercase()) {
-        finding(
-            "electrum_link",
-            "network",
-            "The Electrum link is not encrypted",
-            "to_fix",
-            10,
-            "Anyone on the network path can read which addresses the service watches.",
-            vec![format!("transport   {}", e.transport)],
-            Some("Use the server's TLS port (tls://) and pin its certificate."),
-        )
-    } else {
-        finding(
+    let on_device = platform.and_then(|p| Some((p, p.electrum_on_device.as_deref()?)));
+    checks.push(match on_device {
+        _ if !e.plain || is_loopback_host(&electrum_host.to_ascii_lowercase()) => finding(
             "electrum_link",
             "network",
             "The Electrum link is protected",
@@ -528,7 +564,40 @@ fn electrum_checks(e: &ElectrumFacts, checks: &mut Vec<PrivacyCheck>) {
             "TLS, or a server on this machine.",
             vec![format!("transport   {}", e.transport)],
             None,
-        )
+        ),
+        // The package declares the server its own, on this machine: the link
+        // never leaves it, and there is nothing to encrypt it against.
+        Some((p, indexer)) => finding(
+            "electrum_link",
+            "network",
+            &format!("The Electrum link stays on this {}", p.machine),
+            "pass",
+            0,
+            format!(
+                "{} to {}'s own {indexer}, on the {}'s internal network. It never crosses your LAN.",
+                e.transport, p.name, p.machine
+            ),
+            vec![
+                format!("transport   {}", e.transport),
+                format!("on {}   {indexer}, declared by the {} package", p.machine, p.name),
+            ],
+            None,
+        ),
+        None => finding(
+            "electrum_link",
+            "network",
+            "The Electrum link is not encrypted",
+            "to_fix",
+            10,
+            "Anyone on the network path can read which addresses the service watches.",
+            vec![format!("transport   {}", e.transport)],
+            Some(&match indexer_place {
+                Some((_, place)) => {
+                    format!("In {place}, turn on TLS, use the server's TLS port and paste its certificate fingerprint.")
+                }
+                None => "Use the server's TLS port (tls://) and pin its certificate.".to_string(),
+            }),
+        ),
     });
 }
 
@@ -536,6 +605,8 @@ fn electrum_checks(e: &ElectrumFacts, checks: &mut Vec<PrivacyCheck>) {
 pub fn audit(i: AuditInputs<'_>) -> PrivacyAudit {
     let mut checks = Vec::new();
     let facts = &i.facts;
+    let platform = i.platform.as_ref();
+    let machine = platform.map_or("machine", |p| p.machine.as_str());
     let test_in = |what: &str| format!("{what} {}.", facts.test_place);
     if !i.direct_by_rule.is_empty() && !i.transparent {
         checks.push(finding(
@@ -581,10 +652,13 @@ pub fn audit(i: AuditInputs<'_>) -> PrivacyAudit {
         None if i.default_direct => checks.push(finding(
             "relays_via_proxy",
             "network",
-            "Relays see this machine's IP address",
+            &format!("Relays see this {machine}'s public address"),
             "fail",
             30,
-            "The default route is direct: relays no rule sends through a proxy connect straight to this machine.",
+            format!(
+                "The default route is direct: relays no rule sends through a proxy connect straight from this \
+                 {machine}."
+            ),
             vec!["default route   direct".into(), relays_line],
             Some("Point the default route at a proxy or a group in Network, Rules."),
         )),
@@ -618,23 +692,55 @@ pub fn audit(i: AuditInputs<'_>) -> PrivacyAudit {
         None => checks.push(finding(
             "relays_via_proxy",
             "network",
-            "Relays see this machine's IP address",
+            &format!("Relays see this {machine}'s public address"),
             "fail",
             30,
-            "There is no proxy: every relay connects straight to this machine.",
-            vec!["proxy   none".into(), relays_line],
-            Some("Set a proxy for relay connections, for example Tor at socks5://127.0.0.1:9050."),
+            format!(
+                "There is no proxy: every relay connects straight from this {machine} and sees its public address \
+                 (your router's, or a VPN or tunnel's if traffic leaves through one)."
+            ),
+            match platform {
+                Some(p) => vec![
+                    "proxy   none".into(),
+                    match (&p.tor_proxy, &p.tor_missing) {
+                        (Some(tor), _) => format!("{} Tor   {tor}   (not used)", p.name),
+                        (None, Some(_)) => "Tor   not installed".into(),
+                        (None, None) => "Tor   none".into(),
+                    },
+                    relays_line,
+                ],
+                None => vec!["proxy   none".into(), relays_line],
+            },
+            Some(&platform.map_or_else(
+                || "Set a proxy for relay connections, for example Tor at socks5://127.0.0.1:9050.".to_string(),
+                PlatformFacts::tor_fix,
+            )),
         )),
         Some(spec) => {
             if connected > 0 {
+                let platform_tor = platform.filter(|p| p.use_tor);
                 checks.push(finding(
                     "relays_via_proxy",
                     "network",
                     "Your IP is hidden from relays",
                     "pass",
                     0,
-                    "Relay connections go through the proxy, so relays see the proxy's address.",
-                    vec![format!("proxy   {}", i.proxy_shown), relays_line],
+                    platform_tor.map_or_else(
+                        || "Relay connections go through the proxy, so relays see the proxy's address.".to_string(),
+                        |p| {
+                            format!(
+                                "Relay connections go through {}'s Tor, so relays see a Tor exit, not this {}.",
+                                p.name, p.machine
+                            )
+                        },
+                    ),
+                    vec![
+                        match platform_tor {
+                            Some(p) => format!("proxy   {}   ({} Tor)", i.proxy_shown, p.name),
+                            None => format!("proxy   {}", i.proxy_shown),
+                        },
+                        relays_line,
+                    ],
                     None,
                 ));
             } else {
@@ -649,8 +755,33 @@ pub fn audit(i: AuditInputs<'_>) -> PrivacyAudit {
                     Some(&test_in("Check the proxy with Test in")),
                 ));
             }
-            checks.push(if i.proxy_locked {
-                finding(
+            checks.push(match platform {
+                Some(p) if i.proxy_locked && p.use_tor => finding(
+                    "proxy_locked",
+                    "network",
+                    &format!("The proxy can only be changed in {}", p.name),
+                    "pass",
+                    0,
+                    "Relays through Tor is on, so the dashboard cannot change the proxy: a stolen operator key \
+                     cannot point the service at a proxy that learns its IP.",
+                    vec![format!("Relays through Tor   on   ({})", p.settings_place)],
+                    None,
+                ),
+                Some(p) if !i.proxy_locked => finding(
+                    "proxy_locked",
+                    "network",
+                    "The proxy can be changed remotely",
+                    "to_fix",
+                    10,
+                    "A stolen operator key could set a proxy it controls and learn this machine's IP.",
+                    vec!["Relays through Tor   off".into()],
+                    Some(&format!(
+                        "{} It uses {}'s Tor and locks the proxy.",
+                        p.tor_fix(),
+                        p.name
+                    )),
+                ),
+                _ if i.proxy_locked => finding(
                     "proxy_locked",
                     "network",
                     "The proxy can only be changed on the host",
@@ -659,9 +790,8 @@ pub fn audit(i: AuditInputs<'_>) -> PrivacyAudit {
                     "A stolen operator key cannot point the service at a proxy that learns its IP.",
                     vec![format!("{}   true", facts.lock_setting)],
                     None,
-                )
-            } else {
-                finding(
+                ),
+                _ => finding(
                     "proxy_locked",
                     "network",
                     "The proxy can be changed remotely",
@@ -670,7 +800,7 @@ pub fn audit(i: AuditInputs<'_>) -> PrivacyAudit {
                     "A stolen operator key could set a proxy it controls and learn this machine's IP.",
                     vec![format!("{}   false", facts.lock_setting)],
                     Some(&format!("Set {}=true on the host.", facts.lock_setting)),
-                )
+                ),
             });
             checks.push(finding(
                 "names_at_proxy",
@@ -740,7 +870,7 @@ pub fn audit(i: AuditInputs<'_>) -> PrivacyAudit {
     }
 
     if let Some(e) = &facts.electrum {
-        electrum_checks(e, &mut checks);
+        electrum_checks(e, platform, &mut checks);
     }
 
     checks.push(match &i.listening {
@@ -763,11 +893,63 @@ pub fn audit(i: AuditInputs<'_>) -> PrivacyAudit {
             if l.loopback.is_empty() {
                 "No TCP port is open in the service's network namespace; it only dials out."
             } else {
-                "Nothing in the service's network namespace can be reached from outside it; it only dials out. Loopback-only listeners, such as Docker's DNS resolver on 127.0.0.11, are listed for completeness."
+                "Nothing in the service's network namespace can be reached from outside it; it only dials out. Loopback-only listeners, such as a container's DNS resolver, are listed for completeness."
             },
             listening_evidence(l),
             None,
         ),
+        // A platform's package runs some listeners next to the service on
+        // purpose (StartOS: the dashboard, in the same container). Those, and
+        // only those, are expected; any other port is still a finding.
+        Some(l) if platform.is_some_and(|p| !p.expected_listeners.is_empty()) => {
+            let p = platform.expect("matched");
+            let expected = |port: &u16| p.expected_listeners.iter().find(|(e, _)| e == port);
+            let (known, other): (Vec<u16>, Vec<u16>) = l.open.iter().partition(|port| expected(port).is_some());
+            let mut evidence: Vec<String> = known
+                .iter()
+                .map(|port| {
+                    let (_, what) = expected(port).expect("partitioned");
+                    format!("expected     {port}   {what} ({} package)", p.name)
+                })
+                .collect();
+            if other.is_empty() {
+                let what: Vec<&str> = known
+                    .iter()
+                    .map(|port| expected(port).expect("partitioned").1.as_str())
+                    .collect();
+                evidence.push("other        none".into());
+                finding(
+                    "service_ports",
+                    "ports",
+                    &format!("Only the {} listens next to {}", what.join(" and the "), facts.service),
+                    "pass",
+                    0,
+                    format!(
+                        "{} runs it in the same container on purpose. It is served on your LAN, and on the internet \
+                         only if you publish it.",
+                        p.name
+                    ),
+                    evidence,
+                    None,
+                )
+            } else {
+                evidence.extend(other.iter().map(|port| format!("unexpected   {port}")));
+                finding(
+                    "service_ports",
+                    "ports",
+                    "A port the package does not expect is open",
+                    "to_fix",
+                    10,
+                    format!(
+                        "Something in the service's container accepts connections, besides what the {} package runs \
+                         there.",
+                        p.name
+                    ),
+                    evidence,
+                    Some("Find what opened it, and report it to the package's maintainers if it came with the package."),
+                )
+            }
+        }
         Some(l) => finding(
             "service_ports",
             "ports",
@@ -779,16 +961,28 @@ pub fn audit(i: AuditInputs<'_>) -> PrivacyAudit {
             Some("Run the service in its own container or network namespace, without other listeners."),
         ),
     });
-    checks.push(finding(
-        "host_ports",
-        "ports",
-        "The host's open ports",
-        "not_checked",
-        0,
-        "The service sees only its own network namespace, not the host's.",
-        Vec::new(),
-        Some("On the host, list them with `ss -tlnp`, or check your firewall."),
-    ));
+    checks.push(match platform {
+        Some(p) => finding(
+            "host_ports",
+            "ports",
+            &format!("The {}'s open ports", p.machine),
+            "not_checked",
+            0,
+            format!("The service sees only its own container, not {}.", p.name),
+            Vec::new(),
+            Some(&p.host_ports_fix),
+        ),
+        None => finding(
+            "host_ports",
+            "ports",
+            "The host's open ports",
+            "not_checked",
+            0,
+            "The service sees only its own network namespace, not the host's.",
+            Vec::new(),
+            Some("On the host, list them with `ss -tlnp`, or check your firewall."),
+        ),
+    });
     checks.push(finding(
         "internet_probe",
         "ports",
@@ -1072,7 +1266,7 @@ mod tests {
         let c = a.checks.iter().find(|c| c.id == "relays_via_proxy").unwrap();
         assert_eq!(
             (c.result.as_str(), c.title.as_str()),
-            ("fail", "Relays see this machine's IP address")
+            ("fail", "Relays see this machine's public address")
         );
         assert!(c.summary.contains("default route is direct"), "{}", c.summary);
         // A declared transparent proxy is never scored, whatever else is set.
@@ -1122,6 +1316,7 @@ mod tests {
             listening: Some(Listening::default()),
             direct_by_rule: Vec::new(),
             default_direct: false,
+            platform: None,
             now: 9,
         }
     }
@@ -1214,6 +1409,194 @@ mod tests {
         ];
         let a = with_findings(base, extra);
         assert_eq!((a.score, a.checked, a.total, a.checks.len()), (80, 4, 6, 2));
+    }
+
+    /// The facts a StartOS package declares, with its own Fulcrum and no Tor yet.
+    fn startos() -> PlatformFacts {
+        PlatformFacts {
+            name: "StartOS".into(),
+            machine: "server".into(),
+            settings_place: "deadhop payments, Actions, Configure".into(),
+            indexer_place: Some("deadhop payments, Actions, Choose indexer".into()),
+            electrum_on_device: Some("Fulcrum".into()),
+            tor_proxy: None,
+            tor_missing: Some("Install the Tor service from the Marketplace".into()),
+            use_tor: false,
+            expected_listeners: vec![(8080, "dashboard".into())],
+            host_ports_fix: "The dashboard's interface page lists every address it is reachable at.".into(),
+        }
+    }
+
+    fn finding_of<'a>(a: &'a PrivacyAudit, id: &str) -> &'a PrivacyCheck {
+        a.checks.iter().find(|c| c.id == id).unwrap()
+    }
+
+    fn on_bridge(p: PlatformFacts) -> AuditInputs<'static> {
+        let mut facts = deadhop_facts();
+        facts.electrum.as_mut().unwrap().address = "10.0.3.42:50001".into();
+        AuditInputs {
+            facts,
+            proxy_locked: false,
+            platform: Some(p),
+            ..inputs(None)
+        }
+    }
+
+    #[test]
+    fn a_platform_gets_fixes_its_operators_can_follow() {
+        // No Tor yet: install it first, then the toggle.
+        let a = audit(on_bridge(startos()));
+        let relays = finding_of(&a, "relays_via_proxy");
+        assert_eq!(relays.title, "Relays see this server's public address");
+        assert!(relays.summary.contains("a VPN or tunnel's"), "{}", relays.summary);
+        assert_eq!(relays.evidence[1], "Tor   not installed");
+        assert_eq!(
+            relays.fix.as_deref(),
+            Some(
+                "Install the Tor service from the Marketplace, then turn on Relays through Tor in deadhop payments, \
+                 Actions, Configure."
+            )
+        );
+        // Its own Fulcrum, over the bridge: the link stays on the server.
+        let link = finding_of(&a, "electrum_link");
+        assert_eq!(
+            (link.result.as_str(), link.title.as_str()),
+            ("pass", "The Electrum link stays on this server")
+        );
+        assert_eq!(link.evidence[1], "on server   Fulcrum, declared by the StartOS package");
+        // The dashboard is expected next to the service, and only it.
+        let a = audit(AuditInputs {
+            listening: Some(Listening {
+                open: vec![8080],
+                loopback: Vec::new(),
+            }),
+            ..on_bridge(startos())
+        });
+        let ports = finding_of(&a, "service_ports");
+        assert_eq!(
+            (ports.result.as_str(), ports.title.as_str()),
+            ("pass", "Only the dashboard listens next to deadhop")
+        );
+        assert_eq!(
+            ports.evidence,
+            vec!["expected     8080   dashboard (StartOS package)", "other        none"]
+        );
+        let host = finding_of(&a, "host_ports");
+        assert_eq!(host.title, "The server's open ports");
+        assert!(host
+            .fix
+            .as_deref()
+            .unwrap()
+            .starts_with("The dashboard's interface page"));
+        // Anything else still counts.
+        let a = audit(AuditInputs {
+            listening: Some(Listening {
+                open: vec![4444, 8080],
+                loopback: Vec::new(),
+            }),
+            ..on_bridge(startos())
+        });
+        let ports = finding_of(&a, "service_ports");
+        assert_eq!((ports.result.as_str(), ports.points), ("to_fix", 10));
+        assert_eq!(ports.evidence.last().unwrap(), "unexpected   4444");
+
+        // Tor installed but not used: the toggle alone; the address is shown.
+        let tor = PlatformFacts {
+            tor_proxy: Some("socks5://10.0.3.1:9050".into()),
+            ..startos()
+        };
+        let a = audit(on_bridge(tor.clone()));
+        let relays = finding_of(&a, "relays_via_proxy");
+        assert_eq!(relays.evidence[1], "StartOS Tor   socks5://10.0.3.1:9050   (not used)");
+        assert_eq!(
+            relays.fix.as_deref(),
+            Some("Turn on Relays through Tor in deadhop payments, Actions, Configure.")
+        );
+        // A platform without Tor, and nothing said about getting it.
+        let a = audit(on_bridge(PlatformFacts {
+            tor_missing: None,
+            ..startos()
+        }));
+        assert_eq!(finding_of(&a, "relays_via_proxy").evidence[1], "Tor   none");
+
+        // Relays through Tor: the proxy is the platform's and locked there.
+        let spec = parse_proxy("socks5://10.0.3.1:9050").unwrap().unwrap();
+        let on = PlatformFacts {
+            use_tor: true,
+            ..tor.clone()
+        };
+        let a = audit(AuditInputs {
+            proxy: Some(&spec),
+            proxy_shown: "socks5://10.0.3.1:9050".into(),
+            proxy_locked: true,
+            configured: 1,
+            ..on_bridge(on)
+        });
+        let relays = finding_of(&a, "relays_via_proxy");
+        assert_eq!(relays.result, "pass");
+        assert!(relays.summary.contains("StartOS's Tor"), "{}", relays.summary);
+        assert_eq!(relays.evidence[0], "proxy   socks5://10.0.3.1:9050   (StartOS Tor)");
+        let lock = finding_of(&a, "proxy_locked");
+        assert_eq!(
+            (lock.result.as_str(), lock.title.as_str()),
+            ("pass", "The proxy can only be changed in StartOS")
+        );
+        // A proxy the operator added in the dashboard: the toggle would lock it.
+        let a = audit(AuditInputs {
+            proxy: Some(&spec),
+            proxy_shown: "socks5://10.0.3.1:9050".into(),
+            configured: 1,
+            ..on_bridge(tor.clone())
+        });
+        let lock = finding_of(&a, "proxy_locked");
+        assert_eq!((lock.result.as_str(), lock.points), ("to_fix", 10));
+        assert_eq!(
+            lock.fix.as_deref(),
+            Some(
+                "Turn on Relays through Tor in deadhop payments, Actions, Configure. It uses StartOS's Tor and locks \
+                 the proxy."
+            )
+        );
+        assert!(relays.fix.is_none());
+        // Locked some other way on a platform: said as on any host.
+        let a = audit(AuditInputs {
+            proxy: Some(&spec),
+            proxy_shown: "socks5://10.0.3.1:9050".into(),
+            proxy_locked: true,
+            configured: 1,
+            ..on_bridge(tor)
+        });
+        assert_eq!(
+            finding_of(&a, "proxy_locked").title,
+            "The proxy can only be changed on the host"
+        );
+
+        // An external Electrum server: nothing declared, so the findings stay,
+        // with the form that changes them.
+        let external = PlatformFacts {
+            electrum_on_device: None,
+            ..startos()
+        };
+        let a = audit(on_bridge(external.clone()));
+        let link = finding_of(&a, "electrum_link");
+        assert_eq!((link.result.as_str(), link.points), ("to_fix", 10));
+        assert_eq!(
+            link.fix.as_deref(),
+            Some(
+                "In deadhop payments, Actions, Choose indexer, turn on TLS, use the server's TLS port and paste its \
+                 certificate fingerprint."
+            )
+        );
+        let mut far = on_bridge(external);
+        far.facts.electrum.as_mut().unwrap().address = "electrum.example:50002".into();
+        far.facts.electrum.as_mut().unwrap().plain = false;
+        let a = audit(far);
+        let net = finding_of(&a, "electrum_network");
+        assert_eq!(
+            net.fix.as_deref(),
+            Some("Choose electrs or Fulcrum on this server in deadhop payments, Actions, Choose indexer.")
+        );
+        assert_eq!(finding_of(&a, "electrum_link").result, "pass");
     }
 
     #[test]

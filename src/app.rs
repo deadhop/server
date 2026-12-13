@@ -741,9 +741,12 @@ impl App {
         let shield_key = crate::challenge::ShieldKey::load_or_create(&cfg.data_dir.join(crate::challenge::KEY_FILE));
         svc.set_shield_key(shield_key?);
         ids.iter().for_each(|i| svc.set_key_pubkey(&i.def.id, &i.pubkey()));
-        let warnings = svc
-            .settings()
-            .warnings(cfg.network, &cfg.electrum, &cfg.electrum_security);
+        let warnings = svc.settings().warnings(
+            cfg.network,
+            &cfg.electrum,
+            &cfg.electrum_security,
+            cfg.platform.as_ref(),
+        );
         warnings.iter().for_each(|w| tracing::warn!("{w}"));
 
         // Look at the proxies before connecting anything, so that no relay is

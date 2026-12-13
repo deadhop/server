@@ -87,6 +87,8 @@ pub struct Config {
     pub legacy_proxies: deadhop_netengine::legacy::ProxySettings,
     /// Forbid changing the proxy settings from the dashboard.
     pub proxy_locked: bool,
+    /// The node platform whose package runs the service, and what it declares.
+    pub platform: Option<crate::platform::Platform>,
     /// The spam shield and the address pool, as the environment set them.
     pub shield: crate::shieldsettings::ShieldSettings,
     /// Address recycling, as the environment set it.
@@ -338,7 +340,14 @@ impl Config {
 
         let (xpub, xpub_file) = account_key(get("DEADHOP_XPUB"), get("DEADHOP_XPUB_FILE"))?;
 
-        let (proxies, legacy_proxies) = load_proxies(&get)?;
+        let platform = crate::platform::Platform::from_lookup(&get)?;
+        // Relays through Tor: the platform's Tor is the relay proxy, as if
+        // DEADHOP_PROXY named it, and only the package's settings change it.
+        let tor = platform.as_ref().and_then(|p| p.relay_proxy().map(str::to_string));
+        let (proxies, legacy_proxies) = load_proxies(&|k: &str| match (&tor, k) {
+            (Some(url), "DEADHOP_PROXY") => Some(url.clone()),
+            _ => get(k),
+        })?;
         Ok(Config {
             name,
             relays,
@@ -415,7 +424,8 @@ impl Config {
             announce: flag("DEADHOP_ANNOUNCE", false)?,
             proxies,
             legacy_proxies,
-            proxy_locked: flag("DEADHOP_PROXY_LOCKED", false)?,
+            proxy_locked: tor.is_some() || flag("DEADHOP_PROXY_LOCKED", false)?,
+            platform,
             shield: crate::shieldsettings::ShieldSettings::from_lookup(&get)?,
             recycle: crate::recycle::RecycleSettings::from_lookup(&get)?,
         })
@@ -433,8 +443,12 @@ pub use deadhop_net::hosts::{is_loopback_host, is_overlay_host};
 impl Config {
     /// Settings that are allowed but that an operator should think twice about.
     pub fn warnings(&self) -> Vec<String> {
-        self.settings()
-            .warnings(self.network, &self.electrum, &self.electrum_security)
+        self.settings().warnings(
+            self.network,
+            &self.electrum,
+            &self.electrum_security,
+            self.platform.as_ref(),
+        )
     }
 
     /// The runtime-changeable part of the configuration, as the environment set it.
@@ -735,6 +749,45 @@ pub(crate) mod tests {
         let mut m = base();
         m.insert("DEADHOP_ADMINS", format!("{profile},{npub}"));
         assert_eq!(load(&m).unwrap().admins.len(), 1);
+    }
+
+    #[test]
+    fn a_platform_package_names_its_own_electrum_and_tor() {
+        // umbrelOS, its own electrs, Relays through Tor on: no Electrum
+        // warning, and the platform's Tor is the only, locked, relay proxy.
+        let mut m = base();
+        m.insert("DEADHOP_ELECTRUM", "10.21.21.10:50001".into());
+        m.insert("DEADHOP_PLATFORM", "umbrel".into());
+        m.insert("DEADHOP_ELECTRUM_ON_DEVICE", "electrs".into());
+        m.insert("DEADHOP_TOR_PROXY", "socks5://10.21.21.11:9050".into());
+        m.insert("DEADHOP_USE_TOR", "true".into());
+        let c = load(&m).unwrap();
+        assert!(c.warnings().is_empty(), "{:?}", c.warnings());
+        assert!(c.proxy_locked);
+        assert_eq!(c.legacy_proxies.list.len(), 1);
+        assert_eq!(c.legacy_proxies.list[0].url, "socks5://10.21.21.11:9050");
+        // Off: no proxy, and nothing locked.
+        m.insert("DEADHOP_USE_TOR", "false".into());
+        let c = load(&m).unwrap();
+        assert!(!c.proxy_locked && c.legacy_proxies.list.is_empty());
+        // StartOS with a server the operator entered: warned about, with the
+        // form that fixes it.
+        let mut m = base();
+        m.insert("DEADHOP_ELECTRUM", "192.168.1.20:50001".into());
+        m.insert("DEADHOP_PLATFORM", "startos".into());
+        let w = load(&m).unwrap().warnings();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].starts_with("The Electrum server is not on this machine") && w[0].contains("Choose indexer"));
+        m.insert("DEADHOP_ELECTRUM", "tls://electrum.example:50002".into());
+        let w = load(&m).unwrap().warnings();
+        assert!(
+            w[0].contains("the link is encrypted") && w[1].contains("paste its fingerprint"),
+            "{w:?}"
+        );
+        // Without DEADHOP_PLATFORM a package setting is refused.
+        m.remove("DEADHOP_PLATFORM");
+        m.insert("DEADHOP_ELECTRUM_ON_DEVICE", "fulcrum".into());
+        assert!(err_of(&m).contains("DEADHOP_ELECTRUM_ON_DEVICE is set by a node platform's package"));
     }
 
     #[test]

@@ -65,7 +65,8 @@ pub struct ChainHealth {
     pub last_poll_at: Option<u64>,
     pub poll_secs: u64,
     pub watch_errors: u64,
-    /// Whether the Electrum server is on this machine.
+    /// Whether the Electrum server is on this machine: on loopback, or the
+    /// node platform's own server as its package declares it.
     pub backend_local: bool,
     /// `tcp`, `tls` (public authorities) or `tls-pinned`.
     pub transport: String,
@@ -99,6 +100,9 @@ pub struct Health {
     pub chain: ChainHealth,
     pub database: DatabaseHealth,
     pub warnings: Vec<String>,
+    /// The node platform whose package runs the service (umbrelOS, StartOS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<crate::platform::PlatformView>,
 }
 
 /// Payments within one trailing window.
@@ -232,6 +236,9 @@ pub struct SettingsView {
     pub operators: Vec<Operator>,
     pub restart_pending: bool,
     pub warnings: Vec<String>,
+    /// The node platform whose package runs the service (umbrelOS, StartOS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<crate::platform::PlatformView>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -416,9 +423,12 @@ impl Service {
     }
 
     fn warnings(&self) -> Vec<String> {
-        let mut w = self
-            .settings()
-            .warnings(self.cfg.network, &self.cfg.electrum, &self.cfg.electrum_security);
+        let mut w = self.settings().warnings(
+            self.cfg.network,
+            &self.cfg.electrum,
+            &self.cfg.electrum_security,
+            self.cfg.platform.as_ref(),
+        );
         if let Some(problem) = self
             .settings_problem
             .lock()
@@ -561,7 +571,12 @@ impl Service {
                 last_poll_at: chain.last_poll_at,
                 poll_secs: self.poll_secs(),
                 watch_errors: chain.watch_errors,
-                backend_local: is_loopback(&self.cfg.electrum),
+                backend_local: is_loopback(&self.cfg.electrum)
+                    || self
+                        .cfg
+                        .platform
+                        .as_ref()
+                        .is_some_and(|p| p.electrum_on_device.is_some()),
                 transport: self.cfg.electrum_security.label().to_string(),
             },
             database: DatabaseHealth {
@@ -572,6 +587,7 @@ impl Service {
                 last_backup_at: self.db.meta_get(META_LAST_BACKUP)?.and_then(|v| v.parse().ok()),
             },
             warnings: self.warnings(),
+            platform: self.cfg.platform.as_ref().map(crate::platform::Platform::view),
         })
     }
 
@@ -706,6 +722,7 @@ impl Service {
             operators: self.operators_view()?,
             restart_pending: self.restart_pending.load(Ordering::Relaxed),
             warnings: self.warnings(),
+            platform: self.cfg.platform.as_ref().map(crate::platform::Platform::view),
         })
     }
 
@@ -1340,6 +1357,45 @@ pub(crate) mod tests {
         assert!(warned(&r));
         fs::write(file.with_file_name(crate::keyholder::EXPORTED_FILE), "1").unwrap();
         assert!(!warned(&r));
+    }
+
+    #[tokio::test]
+    async fn a_platform_package_is_reported_and_its_electrum_counts_as_local() {
+        use crate::netruntime::NetworkHost;
+        use crate::platform::{Indexer, Kind, Platform};
+        let r = rig(|c| {
+            c.electrum = "10.0.3.42:50001".into();
+            c.proxy_locked = true;
+            c.platform = Some(Platform {
+                kind: Kind::Startos,
+                electrum_on_device: Some(Indexer::Fulcrum),
+                tor_proxy: Some("socks5://10.0.3.1:9050".into()),
+                use_tor: true,
+                expected_listeners: vec![(8080, "dashboard".into())],
+            });
+        })
+        .await;
+        let h = r.svc.health(&r.admin()).await.unwrap();
+        assert!(h.chain.backend_local);
+        assert!(h.warnings.iter().all(|w| !w.contains("Electrum")), "{:?}", h.warnings);
+        let p = h.platform.unwrap();
+        assert_eq!(
+            (p.id, p.electrum_on_device.as_deref(), p.use_tor),
+            (Kind::Startos, Some("Fulcrum"), true)
+        );
+        assert_eq!(
+            r.svc.get_settings(&r.admin()).unwrap().platform.unwrap().name,
+            "StartOS"
+        );
+        let svc: &Service = &r.svc;
+        assert_eq!(svc.audit_facts().lock_setting, "DEADHOP_USE_TOR");
+        assert_eq!(svc.platform_facts().unwrap().expected_listeners.len(), 1);
+        // Any other host has no platform, and names the usual lock.
+        let plain = rig(|_| {}).await;
+        let svc: &Service = &plain.svc;
+        assert!(svc.platform_facts().is_none());
+        assert_eq!(svc.audit_facts().lock_setting, "DEADHOP_PROXY_LOCKED");
+        assert!(plain.svc.health(&plain.admin()).await.unwrap().platform.is_none());
     }
 
     #[tokio::test]

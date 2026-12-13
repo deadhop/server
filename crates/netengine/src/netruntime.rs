@@ -50,6 +50,12 @@ pub trait NetworkHost: Send + Sync {
     fn relay_events_since(&self, since: u64) -> Result<Vec<RelayEventRow>>;
     /// What the privacy audit needs to know about the host itself.
     fn audit_facts(&self) -> AuditFacts;
+    /// What a node platform's package declares about this host, when one
+    /// runs it (umbrelOS, StartOS). The audit's findings and fixes then speak
+    /// of that platform's settings instead of the host's environment.
+    fn platform_facts(&self) -> Option<PlatformFacts> {
+        None
+    }
     /// Findings of the host's own, added to the privacy audit as they are
     /// (the payment service's look at its account, for one).
     fn extra_findings(&self) -> Vec<crate::privacy::PrivacyCheck> {
@@ -78,7 +84,7 @@ pub struct RelayEventRow {
     pub ms: Option<u64>,
 }
 
-pub use crate::privacy::{AnnounceFacts, AuditFacts, ElectrumFacts};
+pub use crate::privacy::{AnnounceFacts, AuditFacts, ElectrumFacts, PlatformFacts};
 
 /// On-demand relay checks allowed per minute, all operators together.
 pub const RELAY_CHECKS_PER_MIN: usize = 6;
@@ -633,6 +639,7 @@ impl NetworkRuntime {
                 listening: own_listening(&self.proc_net),
                 direct_by_rule: self.direct_by_rule(host).await,
                 default_direct,
+                platform: host.platform_facts(),
                 now: host.now(),
             }),
             extra,
